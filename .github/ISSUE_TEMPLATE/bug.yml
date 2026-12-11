@@ -1,0 +1,104 @@
+name: Bug Report
+description: Report a defect in the solver engine, CLI, Django web app, Killer UI, or Docker stack.
+title: "[Bug]: "
+labels:
+  - "bug"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Include minimal reproduction steps — and an 81-character Classic string or Killer JSON payload whenever the issue involves a specific puzzle.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      description: Select the component(s) where the bug occurs.
+      multiple: true
+      options:
+        - "area:solver (Pure-Python Sudoku & Killer engine / CLI)"
+        - "area:backend (Django 6.0, PostgreSQL, Redis, django.tasks)"
+        - "area:frontend (TypeScript 7.0, Tailwind CSS, Vite, Templates)"
+        - "area:api (Versioned JSON REST API & OpenAPI)"
+        - "area:infra (Docker, Docker Compose, CI/CD, Observability)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Priority / Impact
+      description: How severely does this issue affect users or development?
+      options:
+        - "priority:p0 (Blocker, incorrect solution, data loss, or security issue)"
+        - "priority:p1 (Major workflow broken without simple workaround)"
+        - "priority:p2 (Minor defect or cosmetic issue)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Provide a clear and concise description of the bug.
+      placeholder: "Describe the actual behavior observed..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+      placeholder: "Describe the expected behavior..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps or commands needed to reproduce the issue.
+      placeholder: |
+        1. Run `...` or navigate to `...`
+        2. Enter / submit `...`
+        3. Observe error `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: puzzle_input
+    attributes:
+      label: Minimal Puzzle Payload (Optional)
+      description: Paste an 81-character Classic grid or Killer JSON fixture if relevant.
+      placeholder: "530070000600195000098000060800060003400803001700020006060000280000419005000080079"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Tracebacks, or CSP Console Output (Optional)
+      description: Paste relevant Python tracebacks, RQ worker logs, or browser console/CSP errors.
+      render: shell
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, browser (if UI), Python/Node version, or Docker Compose setup.
+      placeholder: "e.g. Docker Compose (Python 3.14, Django 6.0) / Ubuntu 24.04 / Firefox 133"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-Submission Checks
+      options:
+        - label: I searched existing open and closed issues to make sure this is not a duplicate.
+          required: true
+        - label: I removed any sensitive tokens, cookies, or credentials from pasted logs.
+          required: true

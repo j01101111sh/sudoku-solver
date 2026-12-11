@@ -1,0 +1,95 @@
+name: Epic Tracking Issue
+description: Track a high-level Epic grouping scoped subtasks toward a project milestone.
+title: "[Epic E#]: "
+labels:
+  - "type:epic"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to create a high-level Epic tracking issue aligned with `docs/project-plan.md`. Link each child subtask using GitHub task list checkboxes (`- [ ] #<num>`).
+
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Target Milestone
+      description: Select the milestone this Epic primarily targets.
+      options:
+        - "Milestone 1: MVP Classic & Killer Solver"
+        - "Milestone 2: Playable Platform & Daily Challenges"
+        - "Milestone 3: Ecosystem, Variants & Production Launch"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Primary Area(s)
+      description: Select the codebase area(s) covered by this Epic.
+      multiple: true
+      options:
+        - "area:solver (Pure-Python Sudoku & Killer engine / CLI)"
+        - "area:backend (Django 6.0, PostgreSQL, Redis, django.tasks)"
+        - "area:frontend (TypeScript 7.0, Tailwind CSS, Vite, Templates)"
+        - "area:api (Versioned JSON REST API & OpenAPI)"
+        - "area:infra (Docker, Docker Compose, CI/CD, Observability)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: Select the Epic's priority tier.
+      options:
+        - "priority:p0 (Critical path / MVP blocker)"
+        - "priority:p1 (Core platform feature)"
+        - "priority:p2 (Recommended value-add / post-MVP)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & Scope
+      description: Summarize the high-level outcome and boundaries of this Epic.
+      placeholder: "Deliver a cohesive capability covering..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: exit_criteria
+    attributes:
+      label: Exit Criteria
+      description: Define what must be true for this Epic to be considered complete.
+      placeholder: "- End-to-end verification criteria for closing this Epic..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Epic Dependencies
+      description: Reference any upstream Epics or prerequisite issues.
+      placeholder: "Depends on #1"
+    validations:
+      required: false
+
+  - type: textarea
+    id: subtasks
+    attributes:
+      label: Scoped Subtasks
+      description: Maintain the checklist of linked child issues belonging to this Epic.
+      placeholder: |
+        - [ ] #<issue-number> Subtask 1
+        - [ ] #<issue-number> Subtask 2
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: readiness
+    attributes:
+      label: Epic Governance Checklist
+      options:
+        - label: Child subtasks are scoped to `size:s`, `size:m`, or `size:l` and reference the Global Definition of Done in `docs/project-plan.md`.
+          required: false

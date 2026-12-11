@@ -1,0 +1,97 @@
+name: Feature Request / Scoped Task
+description: Propose a new Classic/Killer Sudoku capability or open a scoped implementation task.
+title: "[Feature]: "
+labels:
+  - "type:feature"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for new features or scoped subtasks. Please review the architecture, labels, and Global Definition of Done in `docs/project-plan.md` before submitting.
+
+  - type: input
+    id: tracking
+    attributes:
+      label: Parent Epic & Dependencies
+      description: Link the parent Epic and any blocking issues, if applicable.
+      placeholder: "Part of #1 | Depends on #2, #3"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Select the primary codebase area(s) affected (apply matching `area:*` labels).
+      multiple: true
+      options:
+        - "area:solver (Pure-Python Sudoku & Killer engine / CLI)"
+        - "area:backend (Django 6.0, PostgreSQL, Redis, django.tasks)"
+        - "area:frontend (TypeScript 7.0, Tailwind CSS, Vite, Templates)"
+        - "area:api (Versioned JSON REST API & OpenAPI)"
+        - "area:infra (Docker, Docker Compose, CI/CD, Observability)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: Select the suggested priority label.
+      options:
+        - "priority:p0 (Critical path / MVP blocker)"
+        - "priority:p1 (Core platform feature)"
+        - "priority:p2 (Recommended value-add / post-MVP)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Estimated Size
+      description: Tasks larger than `size:l` should be split into smaller scoped issues.
+      options:
+        - "size:s (~0.5-1 day)"
+        - "size:m (~1-2 days)"
+        - "size:l (~2-3 days)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & Goal
+      description: Explain what needs to be built and why it adds value.
+      placeholder: "Describe the capability, user workflow, or engine requirement..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: technical_notes
+    attributes:
+      label: Technical Notes & Constraints
+      description: Include relevant design details (Python 3.14 types, Django 6.0 Template Partials / native CSP / django.tasks, TypeScript 7.0, PostgreSQL/Redis, logging, secrets).
+      placeholder: "- Relevant modules, data structures, endpoints, or edge cases..."
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List verifiable conditions required to close this issue.
+      placeholder: |
+        - [ ] Criterion 1
+        - [ ] Criterion 2
+        - [ ] Unit tests with Google-style docstrings cover happy paths and edge cases
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: dod_alignment
+    attributes:
+      label: Global Definition of Done Alignment
+      description: Confirm this task aligns with repository standards in `docs/project-plan.md`.
+      options:
+        - label: This work will meet the Global Definition of Done (`ruff`, `ty`, TS 7.0 `tsc --noEmit`, docstrings on all functions including unit tests, `logging` over `print`, `secrets` over `random`, strict CSP, `pytest-django` coverage thresholds, and Docker parity).
+          required: true
