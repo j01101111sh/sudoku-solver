@@ -1,0 +1,531 @@
+{% extends "base.html" %}
+
+{% block title %}Interactive Solver · Sudoku &amp; Killer Sudoku Solver{% endblock %}
+
+{% block content %}
+  <section
+    data-sudoku-workspace
+    data-solve-url="{% url 'puzzles:solve' %}"
+    data-hint-url="{% url 'puzzles:hints' %}"
+    data-combinations-url="{% url 'puzzles:killer_combinations' %}"
+    class="space-y-6"
+  >
+    {% csrf_token %}
+    {{ presets|json_script:"puzzle-presets-data" }}
+
+    <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div class="space-y-1">
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+          Sudoku &amp; Killer Sudoku Solver
+        </h1>
+        <p class="text-sm text-slate-600 dark:text-slate-300">
+          Enter givens, draw Killer cages, request progressive hints, or solve immediately.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <div
+          role="group"
+          aria-label="Puzzle variant"
+          class="inline-flex rounded-lg border border-slate-300 bg-white p-1 shadow-xs dark:border-slate-700 dark:bg-slate-900"
+        >
+          {% for variant in variants %}
+            <button
+              type="button"
+              data-variant-btn="{{ variant.value }}"
+              aria-pressed="{% if variant.value == 'classic' %}true{% else %}false{% endif %}"
+              class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 {% if variant.value == 'classic' %}bg-indigo-600 text-white{% else %}text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800{% endif %}"
+            >
+              {{ variant.label }}
+            </button>
+          {% endfor %}
+        </div>
+
+        <label class="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+          <span class="sr-only">Load sample preset</span>
+          <select
+            data-preset-select
+            aria-label="Load sample puzzle preset"
+            class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          >
+            <option value="">Load sample puzzle…</option>
+            {% for preset in presets %}
+              <option value="{{ preset.id }}">{{ preset.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <!-- Left Column: Board + Touch Keypad + Killer Cage Controls -->
+      <div class="space-y-4 lg:col-span-7">
+        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div
+            data-sudoku-grid
+            role="grid"
+            aria-label="9 by 9 Sudoku board"
+            class="mx-auto grid aspect-square w-full max-w-lg grid-cols-9 grid-rows-9 overflow-hidden rounded-lg border-2 border-slate-800 bg-white select-none dark:border-slate-300 dark:bg-slate-950"
+          >
+            {% for row in board_rows %}
+              <div role="row" class="contents">
+                {% for cell in row %}
+                  <button
+                    type="button"
+                    role="gridcell"
+                    data-cell-index="{{ cell.index }}"
+                    data-cell-row="{{ cell.row }}"
+                    data-cell-col="{{ cell.col }}"
+                    aria-label="Row {{ cell.row_label }}, Column {{ cell.col_label }}"
+                    class="relative flex items-center justify-center border border-slate-200 text-lg font-semibold text-slate-900 transition-colors hover:bg-indigo-50/70 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-indigo-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-indigo-950/60"
+                  ></button>
+                {% endfor %}
+              </div>
+            {% endfor %}
+          </div>
+
+          <!-- Number Keypad & Editing Toolbar -->
+          <div class="mx-auto mt-4 max-w-lg space-y-3">
+            <div class="grid grid-cols-9 gap-1.5" role="group" aria-label="Digit keypad">
+              {% for digit in digits %}
+                <button
+                  type="button"
+                  data-digit-key="{{ digit }}"
+                  class="flex h-11 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 text-base font-semibold text-slate-900 shadow-2xs hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-indigo-950"
+                >
+                  {{ digit }}
+                </button>
+              {% endfor %}
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-clear-key
+                  class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  Clear Cell
+                </button>
+                <button
+                  type="button"
+                  data-pencil-toggle
+                  aria-pressed="false"
+                  class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  Pencil Notes
+                </button>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-undo-btn
+                  class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  data-redo-btn
+                  class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  Redo
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Killer Sudoku Cage Controls Panel -->
+        <section
+          data-killer-controls
+          aria-label="Killer Sudoku cage controls"
+          class="hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+            <h2 class="text-base font-semibold text-slate-900 dark:text-white">
+              Killer Cage Editor
+            </h2>
+            <div class="flex items-center gap-3 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <span>
+                Cells: <strong data-killer-cells-count class="font-mono text-slate-900 dark:text-white">0</strong> / 81
+              </span>
+              <span>
+                Sum: <strong data-killer-sum-total class="font-mono text-slate-900 dark:text-white">0</strong> / 405
+              </span>
+            </div>
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-end gap-2">
+            <label class="flex flex-col gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <span>Cage Sum (1–45)</span>
+              <input
+                type="number"
+                min="1"
+                max="45"
+                inputmode="numeric"
+                data-cage-sum-input
+                placeholder="e.g. 15"
+                class="w-28 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+            </label>
+            <button
+              type="button"
+              data-create-cage-btn
+              class="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-indigo-500"
+            >
+              Create Cage
+            </button>
+            <button
+              type="button"
+              data-delete-cage-btn
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              Delete Cage
+            </button>
+            <button
+              type="button"
+              data-autofill-cages-btn
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              Auto-Fill Remaining
+            </button>
+            <button
+              type="button"
+              data-clear-cages-btn
+              class="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200 dark:hover:bg-rose-900/60"
+            >
+              Clear Cages
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Action Bar, Solve Result, Hints/Walkthrough, Killer Calculator Drawer -->
+      <div class="space-y-4 lg:col-span-5">
+        <!-- Action Bar -->
+        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-solve-btn
+              class="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              Solve Puzzle
+            </button>
+            <button
+              type="button"
+              data-hint-btn
+              class="rounded-lg border border-indigo-300 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
+            >
+              Get Hint
+            </button>
+            <button
+              type="button"
+              data-walkthrough-btn
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              Step Walkthrough
+            </button>
+            <button
+              type="button"
+              data-clear-board-btn
+              class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              Clear Board
+            </button>
+          </div>
+        </div>
+
+        <!-- Solve Results Partial Target -->
+        <div id="solve-result-panel" aria-live="polite">
+          {% partialdef solve_result inline %}
+            {% if has_solve_result %}
+              <article
+                data-solve-result
+                data-solution-status="{{ solution_status }}"
+                data-solve-source="{{ source }}"
+                class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    data-status-badge
+                    class="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold {% if solution_status == 'solved_unique' %}bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200{% elif solution_status == 'solved_multiple' %}bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200{% else %}bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200{% endif %}"
+                  >
+                    {{ status_badge }}
+                  </span>
+                  <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+                    via {{ source }}
+                  </span>
+                </div>
+
+                {% if is_error %}
+                  <div
+                    role="alert"
+                    data-solve-error
+                    class="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-100"
+                  >
+                    {{ error_message }}
+                  </div>
+                {% elif solution_status == 'solved_unique' %}
+                  <p class="mt-2 text-sm text-slate-700 dark:text-slate-200">
+                    Unique solution verified and ready on the board.
+                  </p>
+                {% elif solution_status == 'solved_multiple' %}
+                  <p class="mt-2 text-sm text-amber-800 dark:text-amber-200">
+                    Multiple valid solutions exist for this puzzle. Showing the first solution; an alternate solution is also available.
+                  </p>
+                {% elif solution_status == 'unsolvable' %}
+                  <p class="mt-2 text-sm text-rose-800 dark:text-rose-200">
+                    No valid solution exists for the current clues and cage constraints.
+                  </p>
+                {% endif %}
+
+                {% if difficulty_tier %}
+                  <dl class="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+                    <div>
+                      <dt class="text-slate-500 dark:text-slate-400">Difficulty</dt>
+                      <dd class="font-semibold capitalize text-slate-900 dark:text-white">{{ difficulty_tier }}</dd>
+                    </div>
+                    {% if difficulty_score is not None %}
+                      <div>
+                        <dt class="text-slate-500 dark:text-slate-400">Score</dt>
+                        <dd class="font-mono font-semibold text-slate-900 dark:text-white">{{ difficulty_score }}</dd>
+                      </div>
+                    {% endif %}
+                  </dl>
+                {% endif %}
+
+                <div data-solve-payload class="hidden">
+                  {{ solve_payload|json_script:"solve-payload-data" }}
+                </div>
+              </article>
+            {% else %}
+              <div class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-400">
+                Enter a puzzle or choose a preset, then click <strong>Solve Puzzle</strong>.
+              </div>
+            {% endif %}
+          {% endpartialdef %}
+
+          {% partialdef job_pending %}
+            <article
+              role="status"
+              data-job-pending
+              data-poll-url="{{ poll_url }}"
+              data-job-status="{{ job_status }}"
+              data-job-token="{{ job_token }}"
+              class="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-indigo-950 shadow-xs dark:border-indigo-800/80 dark:bg-indigo-950/60 dark:text-indigo-100"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <p class="text-sm font-semibold">Solving in background…</p>
+                  <p class="mt-1 text-xs text-indigo-800 dark:text-indigo-200">
+                    Job status: <span class="font-mono uppercase">{{ job_status }}</span>
+                  </p>
+                </div>
+                <span
+                  aria-hidden="true"
+                  class="inline-block h-5 w-5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent dark:border-indigo-300"
+                ></span>
+              </div>
+            </article>
+          {% endpartialdef %}
+        </div>
+
+        <!-- Hint & Walkthrough Partial Target -->
+        <div id="hint-result-panel" aria-live="polite">
+          {% partialdef hint_panel inline %}
+            {% if hint_requested %}
+              <article
+                data-hint-panel
+                class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+              >
+                {% if already_solved %}
+                  <p data-hint-already-solved class="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+                    This puzzle is already completely solved!
+                  </p>
+                {% elif not hint_available %}
+                  <p data-hint-unavailable class="text-sm text-amber-800 dark:text-amber-200">
+                    {{ no_hint_reason }}
+                  </p>
+                {% else %}
+                  <div class="flex items-center justify-between gap-2">
+                    <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                      Next Logical Hint
+                    </h2>
+                    <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+                      {{ technique_label }}
+                    </span>
+                  </div>
+
+                  <div class="mt-3 space-y-2 text-sm">
+                    <div data-hint-level="1" class="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/70">
+                      <p class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Level 1 · Nudge
+                      </p>
+                      <p class="mt-1 text-slate-800 dark:text-slate-100">{{ nudge_summary }}</p>
+                    </div>
+
+                    <details data-hint-level="2" class="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+                      <summary class="cursor-pointer text-xs font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+                        Level 2 · Reveal Full Explanation
+                      </summary>
+                      <p class="mt-2 text-slate-700 dark:text-slate-200">{{ explanation }}</p>
+                    </details>
+
+                    <div data-hint-level="3" class="flex items-center justify-between pt-1">
+                      <span class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Level 3 · Apply Step
+                      </span>
+                      <button
+                        type="button"
+                        data-apply-hint-btn
+                        class="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                      >
+                        Apply Hint to Board
+                      </button>
+                    </div>
+                  </div>
+
+                  <div data-hint-step class="hidden">
+                    {{ hint_step|json_script:"hint-step-data" }}
+                  </div>
+                {% endif %}
+              </article>
+            {% endif %}
+          {% endpartialdef %}
+
+          {% partialdef walkthrough_panel %}
+            <article
+              data-walkthrough-panel
+              data-step-count="{{ step_count }}"
+              class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                  Logical Walkthrough
+                </h2>
+                <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+                  {{ step_count }} step{{ step_count|pluralize }} · {{ elapsed_ms }}ms
+                </span>
+              </div>
+
+              {% if step_count == 0 %}
+                <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                  {% if walkthrough_solved %}
+                    Puzzle is already solved — zero steps required.
+                  {% else %}
+                    No logical walkthrough steps could be generated for this board.
+                  {% endif %}
+                </p>
+              {% else %}
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-walkthrough-prev
+                    class="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    data-walkthrough-next
+                    class="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-500"
+                  >
+                    Next Step
+                  </button>
+                  <span data-walkthrough-counter class="ml-auto font-mono text-xs text-slate-500 dark:text-slate-400">
+                    Step 0 / {{ step_count }}
+                  </span>
+                </div>
+                <p data-walkthrough-explanation class="mt-2 text-sm text-slate-700 dark:text-slate-200">
+                  Use Next Step to step through each deduction on the board.
+                </p>
+              {% endif %}
+
+              <div data-walkthrough-steps class="hidden">
+                {{ walkthrough_steps|json_script:"walkthrough-steps-data" }}
+              </div>
+            </article>
+          {% endpartialdef %}
+        </div>
+
+        <!-- Collapsible Killer Combination Calculator Drawer -->
+        <details
+          data-combination-drawer
+          class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <summary class="cursor-pointer text-sm font-semibold text-slate-900 dark:text-white">
+            Killer Cage Combination Calculator
+          </summary>
+
+          <div class="mt-3 space-y-3">
+            <div class="grid grid-cols-2 gap-2">
+              <label class="flex flex-col gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <span>Cage Size (1–9)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="9"
+                  value="{{ combo_size }}"
+                  data-combo-size
+                  class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+              </label>
+              <label class="flex flex-col gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <span>Target Sum (1–45)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="45"
+                  value="{{ combo_sum }}"
+                  data-combo-sum
+                  class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+              </label>
+            </div>
+
+            <label class="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <input type="checkbox" data-combo-sync-cage class="rounded border-slate-300 text-indigo-600">
+              <span>Sync with selected Killer cage</span>
+            </label>
+
+            <div class="space-y-1.5">
+              <p class="text-xs font-medium text-slate-600 dark:text-slate-400">
+                Include / Exclude Digits
+              </p>
+              <div class="flex flex-wrap gap-1.5" role="group" aria-label="Include digits">
+                {% for digit in digits %}
+                  <button
+                    type="button"
+                    data-combo-include-digit="{{ digit }}"
+                    aria-pressed="false"
+                    class="h-7 w-7 rounded-full border border-slate-300 font-mono text-xs font-semibold text-slate-700 hover:bg-emerald-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-emerald-950"
+                  >
+                    +{{ digit }}
+                  </button>
+                {% endfor %}
+              </div>
+              <div class="flex flex-wrap gap-1.5" role="group" aria-label="Exclude digits">
+                {% for digit in digits %}
+                  <button
+                    type="button"
+                    data-combo-exclude-digit="{{ digit }}"
+                    aria-pressed="false"
+                    class="h-7 w-7 rounded-full border border-slate-300 font-mono text-xs font-semibold text-slate-700 hover:bg-rose-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-rose-950"
+                  >
+                    -{{ digit }}
+                  </button>
+                {% endfor %}
+              </div>
+            </div>
+
+            <div data-combo-results aria-live="polite" class="pt-1">
+              {% include "puzzles/killer_combinations.html#combination_list" %}
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+{% endblock %}

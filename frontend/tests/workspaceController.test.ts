@@ -1,0 +1,540 @@
+/**
+ * Vitest + Happy DOM integration tests for `workspaceController.ts`
+ * (`initSudokuWorkspace` and `initCombinationCalculator`).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  initCombinationCalculator,
+  initSudokuWorkspace,
+} from "../src/sudoku/workspaceController";
+
+/** Valid 81-character solved Classic Sudoku grid used across solver tests. */
+const SAMPLE_SOLUTION_81 =
+  "534678912672195348198342567859761423426853791713924856961537284287419635345286179";
+
+/**
+ * Flushes pending promise microtasks and macrotasks so async fetch handlers settle.
+ *
+ * @returns Promise resolving on the next timer tick.
+ */
+function flushAsyncWork(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+/**
+ * Mounts a minimal but complete Django `workspace.html` DOM fixture into `document.body`.
+ *
+ * Mirrors all `data-*` attributes and `json_script` IDs emitted by
+ * `src/templates/puzzles/workspace.html` and `src/templates/base.html`.
+ */
+function mountWorkspaceFixture(): void {
+  const presets = [
+    {
+      id: "classic-easy",
+      name: "Classic Easy",
+      variant: "classic",
+      difficulty: "easy",
+      grid: `530070000${"0".repeat(72)}`,
+      cages: [],
+    },
+    {
+      id: "killer-easy",
+      name: "Killer Easy",
+      variant: "killer",
+      difficulty: "easy",
+      grid: "0".repeat(81),
+      cages: [
+        {
+          cells: [
+            [0, 0],
+            [0, 1],
+          ],
+          target_sum: 9,
+        },
+      ],
+    },
+  ];
+
+  const workspace = document.createElement("section");
+  workspace.setAttribute("data-sudoku-workspace", "");
+  workspace.setAttribute("data-solve-url", "/solve/");
+  workspace.setAttribute("data-hint-url", "/hints/");
+  workspace.setAttribute("data-combinations-url", "/tools/killer-combinations/");
+
+  const presetsScript = document.createElement("script");
+  presetsScript.id = "puzzle-presets-data";
+  presetsScript.type = "application/json";
+  presetsScript.textContent = JSON.stringify(presets);
+  workspace.append(presetsScript);
+
+  // Variant buttons
+  const classicBtn = document.createElement("button");
+  classicBtn.type = "button";
+  classicBtn.setAttribute("data-variant-btn", "classic");
+  const killerBtn = document.createElement("button");
+  killerBtn.type = "button";
+  killerBtn.setAttribute("data-variant-btn", "killer");
+  workspace.append(classicBtn, killerBtn);
+
+  // Preset selector
+  const presetSelect = document.createElement("select");
+  presetSelect.setAttribute("data-preset-select", "");
+  const defaultOpt = document.createElement("option");
+  defaultOpt.value = "";
+  const classicOpt = document.createElement("option");
+  classicOpt.value = "classic-easy";
+  const killerOpt = document.createElement("option");
+  killerOpt.value = "killer-easy";
+  presetSelect.append(defaultOpt, classicOpt, killerOpt);
+  workspace.append(presetSelect);
+
+  // 9x9 grid container (hydrated by initSudokuWorkspace)
+  const grid = document.createElement("div");
+  grid.setAttribute("data-sudoku-grid", "");
+  grid.setAttribute("role", "grid");
+  workspace.append(grid);
+
+  // Keypad & toolbar
+  for (let d = 1; d <= 9; d += 1) {
+    const key = document.createElement("button");
+    key.type = "button";
+    key.setAttribute("data-digit-key", String(d));
+    key.textContent = String(d);
+    workspace.append(key);
+  }
+
+  const clearKey = document.createElement("button");
+  clearKey.type = "button";
+  clearKey.setAttribute("data-clear-key", "");
+  const pencilToggle = document.createElement("button");
+  pencilToggle.type = "button";
+  pencilToggle.setAttribute("data-pencil-toggle", "");
+  const undoBtn = document.createElement("button");
+  undoBtn.type = "button";
+  undoBtn.setAttribute("data-undo-btn", "");
+  const redoBtn = document.createElement("button");
+  redoBtn.type = "button";
+  redoBtn.setAttribute("data-redo-btn", "");
+  workspace.append(clearKey, pencilToggle, undoBtn, redoBtn);
+
+  // Killer controls
+  const killerControls = document.createElement("section");
+  killerControls.setAttribute("data-killer-controls", "");
+  killerControls.classList.add("hidden");
+
+  const cellsCount = document.createElement("strong");
+  cellsCount.setAttribute("data-killer-cells-count", "");
+  const sumTotal = document.createElement("strong");
+  sumTotal.setAttribute("data-killer-sum-total", "");
+  const cageSumInput = document.createElement("input");
+  cageSumInput.type = "number";
+  cageSumInput.setAttribute("data-cage-sum-input", "");
+  const createCageBtn = document.createElement("button");
+  createCageBtn.type = "button";
+  createCageBtn.setAttribute("data-create-cage-btn", "");
+  const deleteCageBtn = document.createElement("button");
+  deleteCageBtn.type = "button";
+  deleteCageBtn.setAttribute("data-delete-cage-btn", "");
+  const autofillBtn = document.createElement("button");
+  autofillBtn.type = "button";
+  autofillBtn.setAttribute("data-autofill-cages-btn", "");
+  const clearCagesBtn = document.createElement("button");
+  clearCagesBtn.type = "button";
+  clearCagesBtn.setAttribute("data-clear-cages-btn", "");
+  killerControls.append(
+    cellsCount,
+    sumTotal,
+    cageSumInput,
+    createCageBtn,
+    deleteCageBtn,
+    autofillBtn,
+    clearCagesBtn,
+  );
+  workspace.append(killerControls);
+
+  // Action bar
+  const solveBtn = document.createElement("button");
+  solveBtn.type = "button";
+  solveBtn.setAttribute("data-solve-btn", "");
+  const hintBtn = document.createElement("button");
+  hintBtn.type = "button";
+  hintBtn.setAttribute("data-hint-btn", "");
+  const walkthroughBtn = document.createElement("button");
+  walkthroughBtn.type = "button";
+  walkthroughBtn.setAttribute("data-walkthrough-btn", "");
+  const clearBoardBtn = document.createElement("button");
+  clearBoardBtn.type = "button";
+  clearBoardBtn.setAttribute("data-clear-board-btn", "");
+  workspace.append(solveBtn, hintBtn, walkthroughBtn, clearBoardBtn);
+
+  // Partial targets
+  const solvePanel = document.createElement("div");
+  solvePanel.id = "solve-result-panel";
+  const hintPanel = document.createElement("div");
+  hintPanel.id = "hint-result-panel";
+  workspace.append(solvePanel, hintPanel);
+
+  // Combination calculator drawer
+  const drawer = document.createElement("details");
+  drawer.setAttribute("data-combination-drawer", "");
+  const sizeInput = document.createElement("input");
+  sizeInput.type = "number";
+  sizeInput.value = "3";
+  sizeInput.setAttribute("data-combo-size", "");
+  const sumInput = document.createElement("input");
+  sumInput.type = "number";
+  sumInput.value = "15";
+  sumInput.setAttribute("data-combo-sum", "");
+  const syncCheckbox = document.createElement("input");
+  syncCheckbox.type = "checkbox";
+  syncCheckbox.setAttribute("data-combo-sync-cage", "");
+  drawer.append(sizeInput, sumInput, syncCheckbox);
+
+  for (let d = 1; d <= 9; d += 1) {
+    const incBtn = document.createElement("button");
+    incBtn.type = "button";
+    incBtn.setAttribute("data-combo-include-digit", String(d));
+    const excBtn = document.createElement("button");
+    excBtn.type = "button";
+    excBtn.setAttribute("data-combo-exclude-digit", String(d));
+    drawer.append(incBtn, excBtn);
+  }
+  const comboResults = document.createElement("div");
+  comboResults.setAttribute("data-combo-results", "");
+  drawer.append(comboResults);
+  workspace.append(drawer);
+
+  // Toast region from base.html
+  const toastRegion = document.createElement("div");
+  toastRegion.id = "toast-region";
+
+  document.body.replaceChildren(workspace, toastRegion);
+}
+
+/**
+ * Verifies that no element in `document.body` has an inline `style` attribute
+ * and no executable `<script>` element (other than `type="application/json"`) exists.
+ */
+function assertCspSafeDom(): void {
+  const styled = document.body.querySelectorAll("[style]");
+  expect(styled).toHaveLength(0);
+
+  for (const script of document.body.querySelectorAll("script")) {
+    expect(script.getAttribute("type")).toBe("application/json");
+  }
+}
+
+describe("workspaceController integration", () => {
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    document.cookie = "csrftoken=test-csrf-token; path=/";
+    mountWorkspaceFixture();
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it("renders 81 cells, handles keyboard navigation/entry/undo/redo, and Killer drag cage creation", () => {
+    cleanup = initSudokuWorkspace(document);
+
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    expect(cells).toHaveLength(81);
+    expect(cells[2]?.classList.contains("box-border-right")).toBe(true);
+    expect(cells[18]?.classList.contains("box-border-bottom")).toBe(true);
+
+    const workspace = document.querySelector<HTMLElement>("[data-sudoku-workspace]");
+    expect(workspace).not.toBeNull();
+
+    // Enter digit 7 at cell 0, move right, enter 4, undo, redo
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "7", bubbles: true }));
+    expect(cells[0]?.querySelector(".cell-value")?.textContent).toBe("7");
+
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "4", bubbles: true }));
+    expect(cells[1]?.querySelector(".cell-value")?.textContent).toBe("4");
+
+    workspace?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }),
+    );
+    expect(cells[1]?.querySelector(".cell-value")).toBeNull();
+
+    workspace?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "y", ctrlKey: true, bubbles: true }),
+    );
+    expect(cells[1]?.querySelector(".cell-value")?.textContent).toBe("4");
+
+    // Switch to Killer mode and drag-select cells 0 and 1 to form a cage with sum 11
+    document.querySelector<HTMLButtonElement>('[data-variant-btn="killer"]')?.click();
+    const killerControls = document.querySelector<HTMLElement>("[data-killer-controls]");
+    expect(killerControls?.classList.contains("hidden")).toBe(false);
+
+    cells[0]?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    cells[1]?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+
+    const sumInput = document.querySelector<HTMLInputElement>("[data-cage-sum-input]");
+    if (sumInput !== null) {
+      sumInput.value = "11";
+    }
+    document.querySelector<HTMLButtonElement>("[data-create-cage-btn]")?.click();
+
+    expect(cells[0]?.querySelector("[data-cage-sum-badge]")?.textContent).toBe("11");
+    expect(cells[0]?.querySelector(".cage-border-top")).not.toBeNull();
+    expect(cells[0]?.querySelector(".cage-border-right")).toBeNull();
+    expect(cells[1]?.querySelector(".cage-border-right")).not.toBeNull();
+    expect(document.querySelector("[data-killer-cells-count]")?.textContent).toBe("2");
+    expect(document.querySelector("[data-killer-sum-total]")?.textContent).toBe("11");
+
+    assertCspSafeDom();
+  });
+
+  it("handles sync solve POST, swaps #solve-result-panel, and hydrates board without losing input on 400", async () => {
+    cleanup = initSudokuWorkspace(document);
+
+    const workspace = document.querySelector<HTMLElement>("[data-sudoku-workspace]");
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true }));
+
+    // First test 400 error response: should swap alert without wiping user's digit 5
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response('<div role="alert" data-puzzle-error-banner>Invalid puzzle</div>', {
+          status: 400,
+          statusText: "Bad Request",
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          [
+            '<article data-solve-result data-solution-status="solved_unique">',
+            '  <div data-solve-payload class="hidden">',
+            `    <script id="solve-payload-data" type="application/json">${JSON.stringify({
+              solution_status: "solved_unique",
+              solution: SAMPLE_SOLUTION_81,
+              second_solution: null,
+            })}</script>`,
+            "  </div>",
+            "</article>",
+          ].join(""),
+          { status: 200 },
+        ),
+      );
+
+    document.querySelector<HTMLButtonElement>("[data-solve-btn]")?.click();
+    await flushAsyncWork();
+
+    expect(document.querySelector("[data-puzzle-error-banner]")?.textContent).toBe("Invalid puzzle");
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    expect(cells[0]?.querySelector(".cell-value")?.textContent).toBe("5");
+
+    // Now test 200 sync solve
+    document.querySelector<HTMLButtonElement>("[data-solve-btn]")?.click();
+    await flushAsyncWork();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(cells[2]?.querySelector(".cell-value")?.textContent).toBe("4");
+    expect(cells[2]?.classList.contains("cell-solved")).toBe(true);
+    expect(cells[80]?.querySelector(".cell-value")?.textContent).toBe("9");
+
+    assertCspSafeDom();
+  });
+
+  it("polls async 202 #job_pending until #solve-result arrives and hydrates the board", async () => {
+    vi.useFakeTimers();
+    cleanup = initSudokuWorkspace(document);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          '<article data-job-pending data-poll-url="/jobs/tok-123/status/" data-job-status="queued"></article>',
+          { status: 202 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          [
+            '<article data-solve-result data-solution-status="solved_unique">',
+            '  <div data-solve-payload class="hidden">',
+            `    <script id="solve-payload-data" type="application/json">${JSON.stringify({
+              solution_status: "solved_unique",
+              solution: SAMPLE_SOLUTION_81,
+            })}</script>`,
+            "  </div>",
+            "</article>",
+          ].join(""),
+          { status: 200 },
+        ),
+      );
+
+    document.querySelector<HTMLButtonElement>("[data-solve-btn]")?.click();
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(document.querySelector("[data-job-pending]")).not.toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Advance past 500ms first backoff delay
+    await vi.advanceTimersByTimeAsync(550);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("[data-solve-result]")).not.toBeNull();
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    expect(cells[0]?.querySelector(".cell-value")?.textContent).toBe("5");
+    expect(cells[80]?.querySelector(".cell-value")?.textContent).toBe("9");
+
+    assertCspSafeDom();
+  });
+
+  it("applies 3-level progressive hints and scrubs walkthrough steps forward and backward", async () => {
+    cleanup = initSudokuWorkspace(document);
+
+    const hintStep = {
+      technique: "naked_single",
+      difficulty_weight: 1,
+      placements: [{ row: 0, col: 2, digit: 4 }],
+      eliminations: [],
+      highlight_cells: [[0, 0]],
+      highlight_cages: [],
+      explanation: "R1C3 must be 4.",
+    };
+
+    const walkthroughSteps = [
+      hintStep,
+      {
+        technique: "hidden_single",
+        difficulty_weight: 2,
+        placements: [{ row: 0, col: 3, digit: 6 }],
+        eliminations: [],
+        highlight_cells: [[0, 2]],
+        highlight_cages: [],
+        explanation: "R1C4 must be 6.",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          [
+            "<article data-hint-panel>",
+            '  <div data-hint-level="1">Nudge</div>',
+            '  <details data-hint-level="2"><summary>Explain</summary><p>R1C3 must be 4.</p></details>',
+            '  <button type="button" data-apply-hint-btn>Apply Hint</button>',
+            `  <script id="hint-step-data" type="application/json">${JSON.stringify(hintStep)}</script>`,
+            "</article>",
+          ].join(""),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          [
+            '<article data-walkthrough-panel data-step-count="2">',
+            '  <button type="button" data-walkthrough-prev>Previous</button>',
+            '  <button type="button" data-walkthrough-next>Next Step</button>',
+            '  <span data-walkthrough-counter>Step 0 / 2</span>',
+            '  <p data-walkthrough-explanation>Start</p>',
+            `  <script id="walkthrough-steps-data" type="application/json">${JSON.stringify(walkthroughSteps)}</script>`,
+            "</article>",
+          ].join(""),
+          { status: 200 },
+        ),
+      );
+
+    // Request next hint and verify highlight + Apply Hint
+    document.querySelector<HTMLButtonElement>("[data-hint-btn]")?.click();
+    await flushAsyncWork();
+
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    expect(cells[0]?.classList.contains("cell-step-cause")).toBe(true);
+    expect(cells[2]?.classList.contains("cell-step-target")).toBe(true);
+
+    document.querySelector<HTMLButtonElement>("[data-apply-hint-btn]")?.click();
+    expect(cells[2]?.querySelector(".cell-value")?.textContent).toBe("4");
+
+    // Request walkthrough and scrub Next -> Next -> Previous
+    document.querySelector<HTMLButtonElement>("[data-walkthrough-btn]")?.click();
+    await flushAsyncWork();
+
+    const nextBtn = document.querySelector<HTMLButtonElement>("[data-walkthrough-next]");
+    const prevBtn = document.querySelector<HTMLButtonElement>("[data-walkthrough-prev]");
+    const counter = document.querySelector<HTMLElement>("[data-walkthrough-counter]");
+    const explanation = document.querySelector<HTMLElement>("[data-walkthrough-explanation]");
+
+    nextBtn?.click();
+    expect(counter?.textContent).toBe("Step 1 / 2");
+    expect(explanation?.textContent).toBe("R1C3 must be 4.");
+
+    nextBtn?.click();
+    expect(counter?.textContent).toBe("Step 2 / 2");
+    expect(explanation?.textContent).toBe("R1C4 must be 6.");
+    expect(cells[3]?.querySelector(".cell-value")?.textContent).toBe("6");
+
+    prevBtn?.click();
+    expect(counter?.textContent).toBe("Step 1 / 2");
+    expect(cells[3]?.querySelector(".cell-value")).toBeNull();
+
+    assertCspSafeDom();
+  });
+
+  it("filters Killer combinations live, toggles scratchpad strike-through, and auto-syncs with selected cage", () => {
+    cleanup = initSudokuWorkspace(document);
+
+    // Exclude digit 9 for default size=3, sum=15 -> 6 exact combinations
+    document.querySelector<HTMLButtonElement>('[data-combo-exclude-digit="9"]')?.click();
+    const items = document.querySelectorAll<HTMLButtonElement>("[data-combo-item]");
+    expect(items).toHaveLength(6);
+
+    // Click first combination chip to strike it through
+    const firstChip = items[0];
+    expect(firstChip).toBeDefined();
+    firstChip?.click();
+    expect(firstChip?.classList.contains("combo-struck")).toBe(true);
+    expect(firstChip?.getAttribute("aria-pressed")).toBe("true");
+
+    // Load killer-easy preset (cage [0,0],[0,1] sum=9) and enable sync checkbox
+    const presetSelect = document.querySelector<HTMLSelectElement>("[data-preset-select]");
+    if (presetSelect !== null) {
+      presetSelect.value = "killer-easy";
+      presetSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    const syncCheckbox = document.querySelector<HTMLInputElement>("[data-combo-sync-cage]");
+    if (syncCheckbox !== null) {
+      syncCheckbox.checked = true;
+      syncCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    expect(document.querySelector<HTMLInputElement>("[data-combo-size]")?.value).toBe("2");
+    expect(document.querySelector<HTMLInputElement>("[data-combo-sum]")?.value).toBe("9");
+
+    // Standalone combination calculator check
+    const standalone = document.createElement("section");
+    standalone.setAttribute("data-combination-calculator", "");
+    const sSize = document.createElement("input");
+    sSize.setAttribute("data-combo-size", "");
+    sSize.value = "2";
+    const sSum = document.createElement("input");
+    sSum.setAttribute("data-combo-sum", "");
+    sSum.value = "3";
+    const sResults = document.createElement("div");
+    sResults.setAttribute("data-combo-results", "");
+    standalone.append(sSize, sSum, sResults);
+    document.body.append(standalone);
+
+    const cleanupStandalone = initCombinationCalculator(document);
+    expect(sResults.querySelectorAll("[data-combo-item]")).toHaveLength(1);
+    expect(sResults.querySelector("[data-combo-item]")?.textContent).toBe("1 + 2");
+    cleanupStandalone();
+
+    assertCspSafeDom();
+  });
+});

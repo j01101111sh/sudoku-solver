@@ -11,3 +11,285 @@
     color-scheme: dark;
   }
 }
+
+@layer components {
+  /* Responsive 9x9 Sudoku Grid */
+  [data-sudoku-grid] {
+    touch-action: none;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .sudoku-cell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 0;
+    aspect-ratio: 1 / 1;
+    font-size: clamp(0.95rem, 3.8vw, 1.45rem);
+    line-height: 1;
+    user-select: none;
+    cursor: pointer;
+  }
+
+  .box-border-right {
+    border-right-width: 2px;
+    border-right-color: rgb(30 41 59);
+  }
+
+  .box-border-bottom {
+    border-bottom-width: 2px;
+    border-bottom-color: rgb(30 41 59);
+  }
+
+  :where(.dark, .dark *) .box-border-right {
+    border-right-color: rgb(203 213 225);
+  }
+
+  :where(.dark, .dark *) .box-border-bottom {
+    border-bottom-color: rgb(203 213 225);
+  }
+
+  /* Cell Value Origins */
+  .cell-given {
+    font-weight: 700;
+    color: rgb(15 23 42);
+  }
+
+  :where(.dark, .dark *) .cell-given {
+    color: rgb(248 250 252);
+  }
+
+  .cell-user {
+    font-weight: 600;
+    color: rgb(67 56 202);
+  }
+
+  :where(.dark, .dark *) .cell-user {
+    color: rgb(129 140 248);
+  }
+
+  .cell-solved {
+    font-weight: 600;
+    color: rgb(4 120 87);
+  }
+
+  :where(.dark, .dark *) .cell-solved {
+    color: rgb(52 211 153);
+  }
+
+  /* Colorblind-Safe Killer Cage Tints (Okabe-Ito Pastel Palette) */
+  .cage-tint-0 {
+    background-color: rgb(254 243 199 / 0.65);
+  }
+
+  .cage-tint-1 {
+    background-color: rgb(224 242 254 / 0.7);
+  }
+
+  .cage-tint-2 {
+    background-color: rgb(209 250 229 / 0.65);
+  }
+
+  .cage-tint-3 {
+    background-color: rgb(252 231 243 / 0.7);
+  }
+
+  .cage-tint-4 {
+    background-color: rgb(237 233 254 / 0.7);
+  }
+
+  :where(.dark, .dark *) .cage-tint-0 {
+    background-color: rgb(120 53 15 / 0.32);
+  }
+
+  :where(.dark, .dark *) .cage-tint-1 {
+    background-color: rgb(12 74 110 / 0.38);
+  }
+
+  :where(.dark, .dark *) .cage-tint-2 {
+    background-color: rgb(6 78 59 / 0.36);
+  }
+
+  :where(.dark, .dark *) .cage-tint-3 {
+    background-color: rgb(131 24 67 / 0.34);
+  }
+
+  :where(.dark, .dark *) .cage-tint-4 {
+    background-color: rgb(76 29 149 / 0.34);
+  }
+
+  /* Selection, Peer, Same-Digit, Conflict, and Walkthrough States */
+  .cell-peer {
+    background-color: rgb(241 245 249 / 0.85);
+  }
+
+  :where(.dark, .dark *) .cell-peer {
+    background-color: rgb(30 41 59 / 0.7);
+  }
+
+  .cell-same-digit {
+    background-color: rgb(186 230 253 / 0.8);
+  }
+
+  :where(.dark, .dark *) .cell-same-digit {
+    background-color: rgb(3 105 161 / 0.55);
+  }
+
+  .cell-selected {
+    background-color: rgb(199 210 254 / 0.85);
+  }
+
+  :where(.dark, .dark *) .cell-selected {
+    background-color: rgb(55 48 163 / 0.6);
+  }
+
+  .cell-active {
+    z-index: 10;
+    outline: 2px solid rgb(79 70 229);
+    outline-offset: -2px;
+  }
+
+  :where(.dark, .dark *) .cell-active {
+    outline-color: rgb(129 140 248);
+  }
+
+  .cell-step-cause {
+    background-color: rgb(254 240 138 / 0.85);
+  }
+
+  :where(.dark, .dark *) .cell-step-cause {
+    background-color: rgb(161 98 7 / 0.55);
+  }
+
+  .cell-step-target {
+    background-color: rgb(167 243 208 / 0.9);
+    outline: 2px solid rgb(5 150 105);
+    outline-offset: -2px;
+  }
+
+  :where(.dark, .dark *) .cell-step-target {
+    background-color: rgb(6 95 70 / 0.7);
+    outline-color: rgb(52 211 153);
+  }
+
+  .cell-step-eliminated {
+    outline: 2px dashed rgb(225 29 72);
+    outline-offset: -3px;
+  }
+
+  :where(.dark, .dark *) .cell-step-eliminated {
+    outline-color: rgb(251 113 133);
+  }
+
+  .cell-conflict {
+    background-color: rgb(254 205 211 / 0.92);
+    color: rgb(159 18 57);
+  }
+
+  :where(.dark, .dark *) .cell-conflict {
+    background-color: rgb(136 19 55 / 0.72);
+    color: rgb(255 228 230);
+  }
+
+  /* Killer Cage Inner Dashed Borders & Top-Left Sum Badge */
+  .cage-overlay {
+    position: absolute;
+    inset: 2px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .cage-border-top {
+    border-top: 1.5px dashed rgb(71 85 105 / 0.85);
+  }
+
+  .cage-border-right {
+    border-right: 1.5px dashed rgb(71 85 105 / 0.85);
+  }
+
+  .cage-border-bottom {
+    border-bottom: 1.5px dashed rgb(71 85 105 / 0.85);
+  }
+
+  .cage-border-left {
+    border-left: 1.5px dashed rgb(71 85 105 / 0.85);
+  }
+
+  :where(.dark, .dark *) .cage-border-top,
+  :where(.dark, .dark *) .cage-border-right,
+  :where(.dark, .dark *) .cage-border-bottom,
+  :where(.dark, .dark *) .cage-border-left {
+    border-color: rgb(203 213 225 / 0.8);
+  }
+
+  .cage-sum-badge {
+    position: absolute;
+    top: 1px;
+    left: 2px;
+    z-index: 3;
+    pointer-events: none;
+    padding: 0 2px;
+    border-radius: 2px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: clamp(0.5rem, 1.65vw, 0.65rem);
+    font-weight: 700;
+    line-height: 1.1;
+    color: rgb(30 41 59);
+    background-color: rgb(255 255 255 / 0.75);
+  }
+
+  :where(.dark, .dark *) .cage-sum-badge {
+    color: rgb(241 245 249);
+    background-color: rgb(15 23 42 / 0.75);
+  }
+
+  /* Corner & Center Pencil Marks */
+  .pencil-corner {
+    position: absolute;
+    inset: 2px;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    place-items: center;
+    pointer-events: none;
+    font-size: clamp(0.45rem, 1.45vw, 0.62rem);
+    font-weight: 600;
+    line-height: 1;
+    color: rgb(71 85 105);
+  }
+
+  :where(.dark, .dark *) .pencil-corner {
+    color: rgb(148 163 184);
+  }
+
+  .pencil-center {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
+    pointer-events: none;
+    font-size: clamp(0.5rem, 1.65vw, 0.68rem);
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    color: rgb(51 65 85);
+  }
+
+  :where(.dark, .dark *) .pencil-center {
+    color: rgb(203 213 225);
+  }
+
+  /* Combination Calculator Scratchpad Strike-Through */
+  .combo-struck {
+    text-decoration: line-through;
+    opacity: 0.45;
+  }
+}
