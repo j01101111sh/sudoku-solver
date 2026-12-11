@@ -97,7 +97,14 @@ jobs:
         run: uv run python src/manage.py migrate --noinput
 
       - name: Run pytest with coverage
-        run: uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=85
+        run: |
+          set -o pipefail
+          uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=85 --tb=short 2>&1 | tee pytest.log || {
+            grep -E '^(FAILED|ERROR|FAIL Required test coverage) ' pytest.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          }
 
   frontend-check:
     name: Frontend Check
