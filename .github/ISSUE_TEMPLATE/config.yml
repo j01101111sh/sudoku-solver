@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Project Plan & Issues Blueprint
+    url: https://github.com/j01101111sh/sudoku-solver/blob/main/docs/project-plan.md
+    about: Review the architecture, milestones, labels, and Global Definition of Done before opening an issue.
