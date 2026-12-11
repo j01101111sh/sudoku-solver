@@ -332,7 +332,7 @@ def test_django_admin_registrations_and_formatted_json_previews() -> None:
     cages_html = puzzle_admin.formatted_cages_json(puzzle)
     assert cages_html.startswith("<pre>")
     assert cages_html.endswith("</pre>")
-    assert '"target_sum"' in cages_html
+    assert "&quot;target_sum&quot;" in cages_html
 
     steps_html = puzzle_admin.formatted_steps_json(puzzle)
     assert steps_html.startswith("<pre>")
