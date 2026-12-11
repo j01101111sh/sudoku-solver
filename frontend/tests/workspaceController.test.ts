@@ -538,3 +538,408 @@ describe("workspaceController integration", () => {
     assertCspSafeDom();
   });
 });
+
+/**
+ * Mounts Epic 5 Play Mode, Import/Export/Share, and Victory modal DOM controls
+ * onto the existing `[data-sudoku-workspace]` fixture.
+ *
+ * @param options - Optional initial mode (`"solver" | "play"`) and embedded `#initial-puzzle-data` payload.
+ */
+function mountEpic5WorkspaceControls(options?: {
+  readonly initialMode?: "solver" | "play";
+  readonly initialPuzzle?: Record<string, unknown>;
+}): void {
+  const workspace = document.querySelector<HTMLElement>("[data-sudoku-workspace]");
+  if (workspace === null) {
+    return;
+  }
+
+  workspace.setAttribute("data-initial-mode", options?.initialMode ?? "play");
+  workspace.setAttribute("data-import-url", "/import/");
+  workspace.setAttribute("data-export-url", "/export/");
+  workspace.setAttribute("data-share-url", "/share/");
+  workspace.setAttribute("data-new-game-url", "/play/new/");
+  workspace.setAttribute("data-daily-submit-url", "/daily/submit/");
+
+  if (options?.initialPuzzle !== undefined) {
+    const initScript = document.createElement("script");
+    initScript.id = "initial-puzzle-data";
+    initScript.type = "application/json";
+    initScript.textContent = JSON.stringify(options.initialPuzzle);
+    workspace.append(initScript);
+  }
+
+  // Mode switcher buttons
+  const solverModeBtn = document.createElement("button");
+  solverModeBtn.type = "button";
+  solverModeBtn.setAttribute("data-mode-btn", "solver");
+  const playModeBtn = document.createElement("button");
+  playModeBtn.type = "button";
+  playModeBtn.setAttribute("data-mode-btn", "play");
+  workspace.append(solverModeBtn, playModeBtn);
+
+  // Play Mode controls
+  const playControls = document.createElement("section");
+  playControls.setAttribute("data-play-controls", "");
+  const timerEl = document.createElement("span");
+  timerEl.setAttribute("data-play-timer", "");
+  timerEl.textContent = "00:00";
+  const pauseBtn = document.createElement("button");
+  pauseBtn.type = "button";
+  pauseBtn.setAttribute("data-timer-pause-btn", "");
+  pauseBtn.textContent = "Pause";
+
+  const mistakeSelect = document.createElement("select");
+  mistakeSelect.setAttribute("data-mistake-mode-select", "");
+  for (const mode of ["off", "conflicts", "solution"]) {
+    const opt = document.createElement("option");
+    opt.value = mode;
+    opt.textContent = mode;
+    mistakeSelect.append(opt);
+  }
+  mistakeSelect.value = "conflicts";
+
+  const autoCleanCheckbox = document.createElement("input");
+  autoCleanCheckbox.type = "checkbox";
+  autoCleanCheckbox.checked = true;
+  autoCleanCheckbox.setAttribute("data-auto-clean-notes", "");
+
+  const autoCandidatesBtn = document.createElement("button");
+  autoCandidatesBtn.type = "button";
+  autoCandidatesBtn.setAttribute("data-auto-candidates-btn", "");
+
+  const difficultySelect = document.createElement("select");
+  difficultySelect.setAttribute("data-new-game-difficulty", "");
+  for (const diff of ["easy", "medium", "hard", "expert"]) {
+    const opt = document.createElement("option");
+    opt.value = diff;
+    opt.textContent = diff;
+    difficultySelect.append(opt);
+  }
+  difficultySelect.value = "hard";
+
+  const newGameBtn = document.createElement("button");
+  newGameBtn.type = "button";
+  newGameBtn.setAttribute("data-new-game-btn", "");
+
+  playControls.append(
+    timerEl,
+    pauseBtn,
+    mistakeSelect,
+    autoCleanCheckbox,
+    autoCandidatesBtn,
+    difficultySelect,
+    newGameBtn,
+  );
+  workspace.append(playControls);
+
+  // Import / Export / Share / Print toolbar
+  const openImportBtn = document.createElement("button");
+  openImportBtn.type = "button";
+  openImportBtn.setAttribute("data-open-import-btn", "");
+  const exportStringBtn = document.createElement("button");
+  exportStringBtn.type = "button";
+  exportStringBtn.setAttribute("data-export-string-btn", "");
+  const exportJsonBtn = document.createElement("button");
+  exportJsonBtn.type = "button";
+  exportJsonBtn.setAttribute("data-export-json-btn", "");
+  const shareBtn = document.createElement("button");
+  shareBtn.type = "button";
+  shareBtn.setAttribute("data-share-btn", "");
+  const shareOutput = document.createElement("input");
+  shareOutput.type = "text";
+  shareOutput.setAttribute("data-share-output", "");
+  const printLink = document.createElement("a");
+  printLink.setAttribute("data-print-link", "");
+  printLink.href = "#";
+  workspace.append(openImportBtn, exportStringBtn, exportJsonBtn, shareBtn, shareOutput, printLink);
+
+  // Import modal
+  const importModal = document.createElement("div");
+  importModal.setAttribute("data-import-modal", "");
+  importModal.classList.add("hidden");
+  const importTextarea = document.createElement("textarea");
+  importTextarea.setAttribute("data-import-textarea", "");
+  const importSubmitBtn = document.createElement("button");
+  importSubmitBtn.type = "button";
+  importSubmitBtn.setAttribute("data-import-submit-btn", "");
+  const importError = document.createElement("p");
+  importError.setAttribute("data-import-error", "");
+  importError.classList.add("hidden");
+  const closeImportBtn = document.createElement("button");
+  closeImportBtn.type = "button";
+  closeImportBtn.setAttribute("data-close-import-btn", "");
+  importModal.append(importTextarea, importSubmitBtn, importError, closeImportBtn);
+  workspace.append(importModal);
+
+  // Victory modal
+  const victoryModal = document.createElement("div");
+  victoryModal.setAttribute("data-victory-modal", "");
+  victoryModal.classList.add("hidden");
+  const victoryTime = document.createElement("span");
+  victoryTime.setAttribute("data-victory-time", "");
+  const victoryHints = document.createElement("span");
+  victoryHints.setAttribute("data-victory-hints", "");
+  const victoryMistakes = document.createElement("span");
+  victoryMistakes.setAttribute("data-victory-mistakes", "");
+  const victoryClose = document.createElement("button");
+  victoryClose.type = "button";
+  victoryClose.setAttribute("data-victory-close", "");
+  victoryModal.append(victoryTime, victoryHints, victoryMistakes, victoryClose);
+  workspace.append(victoryModal);
+}
+
+describe("workspaceController Epic 5 Play Mode, Import/Export, and Share", () => {
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    document.cookie = "csrftoken=test-csrf-token; path=/";
+    localStorage.clear();
+    mountWorkspaceFixture();
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    localStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it("ticks Play Mode timer, pauses on button & visibilitychange, and restores saved progress from localStorage", async () => {
+    vi.useFakeTimers();
+
+    const oneMissingGrid = `0${SAMPLE_SOLUTION_81.slice(1)}`;
+    mountEpic5WorkspaceControls({
+      initialMode: "play",
+      initialPuzzle: {
+        slug: "play-restore-slug",
+        variant: "classic",
+        difficulty: "easy",
+        grid: oneMissingGrid,
+        cages: [],
+        solution: SAMPLE_SOLUTION_81,
+      },
+    });
+
+    cleanup = initSudokuWorkspace(document);
+
+    const timerEl = document.querySelector<HTMLElement>("[data-play-timer]");
+    const pauseBtn = document.querySelector<HTMLButtonElement>("[data-timer-pause-btn]");
+    expect(timerEl?.textContent).toBe("00:00");
+
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(timerEl?.textContent).toBe("00:03");
+
+    // Pause via button
+    pauseBtn?.click();
+    expect(pauseBtn?.textContent).toBe("Resume");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(timerEl?.textContent).toBe("00:03");
+
+    // Resume and tick 2 more seconds
+    pauseBtn?.click();
+    expect(pauseBtn?.textContent).toBe("Pause");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(timerEl?.textContent).toBe("00:05");
+
+    // Auto-pause on document visibilitychange (hidden = true)
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(pauseBtn?.textContent).toBe("Resume");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(timerEl?.textContent).toBe("00:05");
+    Object.defineProperty(document, "hidden", { value: false, configurable: true });
+
+    // Re-initialize workspace and verify elapsed time was restored from localStorage
+    cleanup();
+    cleanup = initSudokuWorkspace(document);
+    expect(document.querySelector<HTMLElement>("[data-play-timer]")?.textContent).toBe("00:05");
+
+    assertCspSafeDom();
+  });
+
+  it("fills auto-candidates, auto-cleans peer pencil marks, highlights mistakes, and triggers Victory + Daily submit", async () => {
+    // Board with two empty cells: index 0 (solution=5) and index 1 (solution=3)
+    const twoMissingGrid = `00${SAMPLE_SOLUTION_81.slice(2)}`;
+    mountEpic5WorkspaceControls({
+      initialMode: "play",
+      initialPuzzle: {
+        slug: "daily-2026-12-11-classic",
+        variant: "classic",
+        difficulty: "medium",
+        grid: twoMissingGrid,
+        cages: [],
+        solution: SAMPLE_SOLUTION_81,
+        daily_challenge_id: 42,
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ verified: true, current_streak: 4, longest_streak: 7 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    cleanup = initSudokuWorkspace(document);
+
+    const workspace = document.querySelector<HTMLElement>("[data-sudoku-workspace]");
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    const mistakeSelect = document.querySelector<HTMLSelectElement>("[data-mistake-mode-select]");
+    if (mistakeSelect !== null) {
+      mistakeSelect.value = "solution";
+      mistakeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    // Populate auto-candidates into corner notes for cells 0 and 1 (both should have {3, 5})
+    document.querySelector<HTMLButtonElement>("[data-auto-candidates-btn]")?.click();
+    expect(cells[0]?.querySelector(".pencil-corner")?.textContent).toContain("3");
+    expect(cells[0]?.querySelector(".pencil-corner")?.textContent).toContain("5");
+    expect(cells[1]?.querySelector(".pencil-corner")?.textContent).toContain("3");
+    expect(cells[1]?.querySelector(".pencil-corner")?.textContent).toContain("5");
+
+    // Enter wrong digit 3 at cell 0 (solution is 5) -> mistake highlight + auto-clean removes 3 from peer cell 1
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
+    expect(cells[0]?.classList.contains("cell-mistake")).toBe(true);
+    expect(cells[1]?.querySelector(".pencil-corner")?.textContent).not.toContain("3");
+
+    // Fix cell 0 to 5 -> clears mistake highlight
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true }));
+    expect(cells[0]?.classList.contains("cell-mistake")).toBe(false);
+
+    // Move to cell 1 and enter 3 -> Victory modal revealed + POST /daily/submit/
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
+    await flushAsyncWork();
+
+    const victoryModal = document.querySelector<HTMLElement>("[data-victory-modal]");
+    expect(victoryModal?.classList.contains("hidden")).toBe(false);
+    expect(document.querySelector("[data-victory-mistakes]")?.textContent).toBe("1");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/daily/submit/");
+
+    // Close victory modal
+    document.querySelector<HTMLButtonElement>("[data-victory-close]")?.click();
+    expect(victoryModal?.classList.contains("hidden")).toBe(true);
+
+    assertCspSafeDom();
+  });
+
+  it("handles Import modal success & error, Export clipboard copy, Share permalink + Print link, and New Game fetch", async () => {
+    mountEpic5WorkspaceControls({ initialMode: "solver" });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const importedGrid = `530070000${"0".repeat(72)}`;
+    const newGameGrid = `034678912${SAMPLE_SOLUTION_81.slice(9)}`;
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      // 1. Import error (400)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "invalid_import", details: ["Grid must have 81 cells."] }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      // 2. Import success (200)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ variant: "classic", grid: importedGrid, cages: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      // 3. Share success (200)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            slug: "abc123xyz",
+            share_url: "/p/abc123xyz/",
+            print_url: "/p/abc123xyz/print/",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      // 4. New Game success (200)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            slug: "pool-hard-99",
+            variant: "classic",
+            difficulty: "hard",
+            grid: newGameGrid,
+            cages: [],
+            solution: SAMPLE_SOLUTION_81,
+            share_url: "/p/pool-hard-99/",
+            print_url: "/p/pool-hard-99/print/",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    cleanup = initSudokuWorkspace(document);
+
+    // Open import modal and submit invalid payload
+    document.querySelector<HTMLButtonElement>("[data-open-import-btn]")?.click();
+    const importModal = document.querySelector<HTMLElement>("[data-import-modal]");
+    expect(importModal?.classList.contains("hidden")).toBe(false);
+
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-import-textarea]");
+    if (textarea !== null) {
+      textarea.value = "too-short";
+    }
+    document.querySelector<HTMLButtonElement>("[data-import-submit-btn]")?.click();
+    await flushAsyncWork();
+
+    const importError = document.querySelector<HTMLElement>("[data-import-error]");
+    expect(importError?.classList.contains("hidden")).toBe(false);
+    expect(importError?.textContent).toContain("81 cells");
+
+    // Submit valid import payload
+    if (textarea !== null) {
+      textarea.value = importedGrid;
+    }
+    document.querySelector<HTMLButtonElement>("[data-import-submit-btn]")?.click();
+    await flushAsyncWork();
+
+    expect(importModal?.classList.contains("hidden")).toBe(true);
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    expect(cells[0]?.querySelector(".cell-value")?.textContent).toBe("5");
+
+    // Export string & JSON
+    document.querySelector<HTMLButtonElement>("[data-export-string-btn]")?.click();
+    await flushAsyncWork();
+    expect(writeTextMock).toHaveBeenCalledWith(importedGrid);
+
+    document.querySelector<HTMLButtonElement>("[data-export-json-btn]")?.click();
+    await flushAsyncWork();
+    expect(writeTextMock).toHaveBeenCalledTimes(2);
+
+    // Share permalink updates [data-share-output] and [data-print-link]
+    document.querySelector<HTMLButtonElement>("[data-share-btn]")?.click();
+    await flushAsyncWork();
+
+    const shareOutput = document.querySelector<HTMLInputElement>("[data-share-output]");
+    const printLink = document.querySelector<HTMLAnchorElement>("[data-print-link]");
+    expect(shareOutput?.value).toBe("/p/abc123xyz/");
+    expect(printLink?.getAttribute("href")).toBe("/p/abc123xyz/print/");
+
+    // New Game loads returned puzzle and switches into Play Mode
+    document.querySelector<HTMLButtonElement>("[data-new-game-btn]")?.click();
+    await flushAsyncWork();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(cells[0]?.querySelector(".cell-value")).toBeNull();
+    expect(cells[1]?.querySelector(".cell-value")?.textContent).toBe("3");
+    expect(document.querySelector<HTMLElement>("[data-play-controls]")?.classList.contains("hidden")).toBe(false);
+
+    assertCspSafeDom();
+  });
+});
+
