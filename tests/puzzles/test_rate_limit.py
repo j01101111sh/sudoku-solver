@@ -371,6 +371,7 @@ def test_parse_and_validate_puzzle_request_rejects_oversized_body(rf: RequestFac
     """Verify oversized request bodies are rejected with HTTP 413 even without header."""
     oversized = json.dumps({"grid": "0" * 200}).encode("utf-8")
     request = rf.post("/api/solve/", data=oversized, content_type="application/json")
+    _ = request.body
     request.META.pop("CONTENT_LENGTH", None)
 
     parsed, error_response = parse_and_validate_puzzle_request(request)
