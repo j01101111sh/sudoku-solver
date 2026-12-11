@@ -19,6 +19,9 @@ dependencies = [
     "whitenoise>=6.8",
 ]
 
+[project.scripts]
+sudoku-solve = "sudoku_engine.cli:main"
+
 [dependency-groups]
 dev = [
     "django-stubs-ext>=5.2",
