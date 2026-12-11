@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+
+{% block title %}Print {{ variant_label }} Sudoku · {{ puzzle.slug }}{% endblock %}
+
+{% block content %}
+  <article data-print-sheet class="mx-auto max-w-2xl space-y-6">
+    <div data-no-print class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-2">
+        <a
+          href="{% url 'puzzles:puzzle_detail' puzzle.slug %}"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          Back to Puzzle
+        </a>
+        {% if include_solution %}
+          <a
+            href="{% url 'puzzles:puzzle_print' puzzle.slug %}"
+            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            Hide Solution Page
+          </a>
+        {% else %}
+          <a
+            href="{% url 'puzzles:puzzle_print' puzzle.slug %}?solution=1"
+            class="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-indigo-500"
+          >
+            Include Solution Page
+          </a>
+        {% endif %}
+      </div>
+      <p class="text-xs text-slate-500 dark:text-slate-400">
+        Use your browser Print dialog (Ctrl+P / Cmd+P) for Letter or A4 output.
+      </p>
+    </div>
+
+    <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <header class="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div>
+          <h1 class="text-xl font-bold text-slate-900 dark:text-white">
+            {{ variant_label }} Sudoku
+          </h1>
+          <p class="text-xs text-slate-600 dark:text-slate-400">
+            Difficulty: {{ difficulty_label }} · Puzzle ID: <span class="font-mono">{{ puzzle.slug }}</span>
+          </p>
+        </div>
+        <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+          {{ clue_count }} clue{{ clue_count|pluralize }}{% if cage_count %} · {{ cage_count }} cage{{ cage_count|pluralize }}{% endif %}
+        </span>
+      </header>
+
+      <div
+        data-print-puzzle-grid
+        role="grid"
+        aria-label="Printable 9 by 9 Sudoku puzzle"
+        class="mx-auto grid aspect-square w-full max-w-lg grid-cols-9 grid-rows-9 border-2 border-slate-900 bg-white dark:border-slate-200 dark:bg-slate-950"
+      >
+        {% for row in print_rows %}
+          {% for cell in row %}
+            <div
+              role="gridcell"
+              data-print-cell="{{ cell.index }}"
+              class="relative flex items-center justify-center border border-slate-300 text-xl font-bold text-slate-900 dark:border-slate-700 dark:text-slate-100 {{ cell.box_classes }} {{ cell.cage_classes }}"
+            >
+              {% if cell.cage_sum is not None %}
+                <span
+                  data-print-cage-sum
+                  class="absolute top-0.5 left-1 font-mono text-[10px] leading-none font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  {{ cell.cage_sum }}
+                </span>
+              {% endif %}
+              <span>{{ cell.given }}</span>
+            </div>
+          {% endfor %}
+        {% endfor %}
+      </div>
+    </section>
+
+    {% if include_solution and has_solution %}
+      <section
+        data-print-solution-section
+        class="print-page-break rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+      >
+        <header class="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+          <h2 class="text-xl font-bold text-slate-900 dark:text-white">
+            Solution · {{ variant_label }} Sudoku
+          </h2>
+          <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+            {{ puzzle.slug }}
+          </span>
+        </header>
+
+        <div
+          data-print-solution-grid
+          role="grid"
+          aria-label="Printable 9 by 9 Sudoku solution"
+          class="mx-auto grid aspect-square w-full max-w-lg grid-cols-9 grid-rows-9 border-2 border-slate-900 bg-white dark:border-slate-200 dark:bg-slate-950"
+        >
+          {% for row in print_rows %}
+            {% for cell in row %}
+              <div
+                role="gridcell"
+                class="relative flex items-center justify-center border border-slate-300 text-xl dark:border-slate-700 {{ cell.box_classes }} {{ cell.cage_classes }} {% if cell.given %}font-bold text-slate-900 dark:text-white{% else %}font-normal text-indigo-700 dark:text-indigo-300{% endif %}"
+              >
+                {% if cell.cage_sum is not None %}
+                  <span class="absolute top-0.5 left-1 font-mono text-[10px] leading-none font-semibold text-slate-700 dark:text-slate-300">
+                    {{ cell.cage_sum }}
+                  </span>
+                {% endif %}
+                <span>{{ cell.solution_digit }}</span>
+              </div>
+            {% endfor %}
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
+  </article>
+{% endblock %}

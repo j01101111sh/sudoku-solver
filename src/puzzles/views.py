@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+import secrets
+from datetime import UTC, date, datetime
 from typing import Any
 
 from django.conf import settings
-from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.shortcuts import render
+from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import escape
 from django.views.decorators.http import require_GET, require_POST
 
-from puzzles.models import Puzzle, SolveJob
+from accounts.views import compute_daily_streaks
+from puzzles.models import DailyChallenge, Puzzle, SavedPuzzle, SolveAttempt, SolveJob
 from puzzles.presets import get_sample_presets
 from puzzles.services.guards import parse_and_validate_puzzle_request
 from puzzles.services.rate_limit import (
@@ -28,13 +31,31 @@ from puzzles.services.rate_limit import (
 )
 from puzzles.services.solver_service import (
     CachedSolvePayload,
+    get_or_create_puzzle,
+    grid_to_string,
     serialize_solve_steps,
     solve_or_enqueue,
 )
-from puzzles.tasks import generate_token
+from puzzles.tasks import enqueue_on_commit, generate_token, replenish_puzzle_pool_task
 from sudoku_engine.combinations import get_cage_combinations
+from sudoku_engine.exceptions import PuzzleValidationError, SolverTimeoutError
+from sudoku_engine.generator import generate_classic_puzzle, generate_killer_puzzle
+from sudoku_engine.io import (
+    MAX_IMPORT_TEXT_BYTES,
+    export_classic_string,
+    export_killer_json,
+    parse_puzzle_text,
+)
 from sudoku_engine.logical_solver import get_next_hint, solve_logically
-from sudoku_engine.models import SolveStep
+from sudoku_engine.models import (
+    CELL_COUNT,
+    DifficultyTier,
+    PuzzleVariant,
+    SolveStatus,
+    SolveStep,
+    SudokuPuzzle,
+)
+from sudoku_engine.solver import is_valid_solution, solve_puzzle
 
 logger = logging.getLogger(__name__)
 
@@ -696,3 +717,837 @@ def killer_combinations_view(request: HttpRequest) -> HttpResponse:
         else "puzzles/killer_combinations.html"
     )
     return render(request, template_name, context)
+
+
+# ---------------------------------------------------------------------------
+# Epic 5: Play Mode, Import/Export, Shareable Permalinks, Print & Daily Hub
+# ---------------------------------------------------------------------------
+
+_PLAY_DIFFICULTY_TIERS: frozenset[str] = frozenset(
+    {
+        Puzzle.DifficultyTier.EASY,
+        Puzzle.DifficultyTier.MEDIUM,
+        Puzzle.DifficultyTier.HARD,
+        Puzzle.DifficultyTier.EXPERT,
+    }
+)
+
+
+def _build_workspace_context(
+    *,
+    initial_mode: str = "solver",
+    initial_puzzle: dict[str, object] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble shared template context for ``puzzles/workspace.html``.
+
+    Args:
+        initial_mode: Initial workspace mode (``"solver"`` or ``"play"``).
+        initial_puzzle: Optional puzzle payload serialized via ``json_script``.
+        extra: Optional additional template context keys (e.g. OpenGraph tags).
+
+    Returns:
+        Complete context dictionary for ``puzzles/workspace.html``.
+    """
+    presets = get_sample_presets()
+    combo_context = _evaluate_killer_combinations(
+        raw_size="2",
+        raw_sum="3",
+        raw_include="",
+        raw_exclude="",
+    )
+    context: dict[str, Any] = {
+        "presets": presets,
+        "presets_json": json.dumps(presets),
+        "variants": _VARIANT_METADATA,
+        "board_rows": _BOARD_ROWS,
+        "has_solve_result": False,
+        "hint_requested": False,
+        "initial_mode": initial_mode,
+        "initial_puzzle": initial_puzzle,
+        **combo_context,
+    }
+    if extra:
+        context.update(extra)
+    return context
+
+
+def _serialize_puzzle_for_workspace(
+    puzzle: Puzzle,
+    *,
+    daily_challenge_id: int | None = None,
+) -> dict[str, object]:
+    """Serialize a persisted ``Puzzle`` into the ``#initial-puzzle-data`` payload.
+
+    Args:
+        puzzle: Persisted :class:`puzzles.models.Puzzle` instance.
+        daily_challenge_id: Optional :class:`puzzles.models.DailyChallenge` primary key.
+
+    Returns:
+        JSON-serializable dictionary matching the workspace hydration contract.
+    """
+    payload: dict[str, object] = {
+        "slug": puzzle.slug,
+        "variant": str(puzzle.variant),
+        "difficulty": puzzle.difficulty_tier or Puzzle.DifficultyTier.EASY,
+        "grid": puzzle.givens,
+        "cages": list(puzzle.cages_json or []),
+        "solution": puzzle.solution,
+        "share_url": reverse("puzzles:puzzle_detail", kwargs={"slug": puzzle.slug}),
+        "print_url": reverse("puzzles:puzzle_print", kwargs={"slug": puzzle.slug}),
+    }
+    if daily_challenge_id is not None:
+        payload["daily_challenge_id"] = daily_challenge_id
+    return payload
+
+
+def _parse_json_object(request: HttpRequest) -> tuple[dict[str, Any] | None, HttpResponse | None]:
+    """Decode a JSON object request body with a uniform HTTP 400 fallback.
+
+    Args:
+        request: Incoming HTTP request with a JSON body.
+
+    Returns:
+        Pair ``(data, error_response)`` where ``error_response`` is ``None`` on success.
+    """
+    try:
+        raw_text = request.body.decode("utf-8")
+        decoded = json.loads(raw_text) if raw_text.strip() else {}
+    except ValueError:
+        return None, _build_bad_request_response(
+            request,
+            error_code="invalid_json",
+            detail="Request body must be valid UTF-8 JSON.",
+        )
+    if not isinstance(decoded, dict):
+        return None, _build_bad_request_response(
+            request,
+            error_code="invalid_json",
+            detail="JSON payload must be an object.",
+        )
+    return decoded, None
+
+
+def _build_print_grid_rows(puzzle: Puzzle, *, solution: str | None) -> list[list[dict[str, Any]]]:
+    """Build 9x9 printable cell metadata including 3x3 box and Killer cage border classes.
+
+    Args:
+        puzzle: Persisted :class:`puzzles.models.Puzzle` instance.
+        solution: Optional 81-character solved digit string.
+
+    Returns:
+        Nine-element list of nine-element cell metadata lists for ``puzzles/print.html``.
+    """
+    cell_to_cage: dict[tuple[int, int], int] = {}
+    cage_top_left_sum: dict[tuple[int, int], int] = {}
+    for cage_idx, cage_dict in enumerate(puzzle.cages_json or []):
+        if not isinstance(cage_dict, dict):
+            continue
+        raw_cells = cage_dict.get("cells")
+        raw_sum = cage_dict.get("target_sum")
+        if not isinstance(raw_cells, list) or not isinstance(raw_sum, int):
+            continue
+        coords: list[tuple[int, int]] = []
+        for entry in raw_cells:
+            if (
+                isinstance(entry, list)
+                and len(entry) == 2
+                and isinstance(entry[0], int)
+                and isinstance(entry[1], int)
+            ):
+                coord = (entry[0], entry[1])
+                cell_to_cage[coord] = cage_idx
+                coords.append(coord)
+        if coords:
+            top_left = min(coords)
+            cage_top_left_sum[top_left] = raw_sum
+
+    rows: list[list[dict[str, Any]]] = []
+    for row in range(9):
+        row_cells: list[dict[str, Any]] = []
+        for col in range(9):
+            idx = row * 9 + col
+            given_ch = puzzle.givens[idx] if idx < len(puzzle.givens) else "0"
+            sol_ch = solution[idx] if solution and idx < len(solution) else ""
+
+            box_classes: list[str] = []
+            if row in (3, 6):
+                box_classes.append("border-t-2 border-t-slate-900 dark:border-t-slate-200")
+            if col in (3, 6):
+                box_classes.append("border-l-2 border-l-slate-900 dark:border-l-slate-200")
+
+            cage_classes: list[str] = []
+            cage_id = cell_to_cage.get((row, col))
+            if cage_id is not None:
+                if row > 0 and cell_to_cage.get((row - 1, col)) != cage_id:
+                    cage_classes.append("border-t-dashed")
+                if row < 8 and cell_to_cage.get((row + 1, col)) != cage_id:
+                    cage_classes.append("border-b-dashed")
+                if col > 0 and cell_to_cage.get((row, col - 1)) != cage_id:
+                    cage_classes.append("border-l-dashed")
+                if col < 8 and cell_to_cage.get((row, col + 1)) != cage_id:
+                    cage_classes.append("border-r-dashed")
+
+            row_cells.append(
+                {
+                    "index": idx,
+                    "row": row,
+                    "col": col,
+                    "given": "" if given_ch == "0" else given_ch,
+                    "solution_digit": sol_ch,
+                    "cage_sum": cage_top_left_sum.get((row, col)),
+                    "box_classes": " ".join(box_classes),
+                    "cage_classes": " ".join(cage_classes),
+                }
+            )
+        rows.append(row_cells)
+    return rows
+
+
+def _get_daily_attempts_queryset(request: HttpRequest) -> Any:
+    """Return ``SolveAttempt`` queryset scoped to the current user or anonymous session.
+
+    Args:
+        request: Incoming Django HTTP request.
+
+    Returns:
+        QuerySet of :class:`puzzles.models.SolveAttempt` rows linked to a daily
+        challenge for this user or anonymous session.
+    """
+    if request.user.is_authenticated:
+        return SolveAttempt.objects.filter(user=request.user, daily_challenge__isnull=False)
+    session_token = request.session.get("sudoku_session_token", "")
+    if isinstance(session_token, str) and session_token:
+        return SolveAttempt.objects.filter(
+            session_token=session_token,
+            daily_challenge__isnull=False,
+        )
+    return SolveAttempt.objects.none()
+
+
+@require_GET
+def play_workspace(request: HttpRequest) -> HttpResponse:
+    """Render the interactive Sudoku workspace initialized in Play Mode.
+
+    Loads a ready pool puzzle when available, or falls back to the first
+    curated Classic sample preset so the board is immediately playable.
+
+    Args:
+        request: Incoming HTTP GET request.
+
+    Returns:
+        Full HTML document response for ``puzzles/workspace.html`` in Play Mode.
+    """
+    pool_puzzle = (
+        Puzzle.objects.filter(
+            is_pool_puzzle=True,
+            solution_status=Puzzle.SolutionStatus.SOLVED_UNIQUE,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if pool_puzzle is not None:
+        initial_puzzle = _serialize_puzzle_for_workspace(pool_puzzle)
+    else:
+        default_preset = get_sample_presets()[0]
+        initial_puzzle = {
+            "variant": default_preset["variant"],
+            "difficulty": default_preset["difficulty"],
+            "grid": default_preset["grid"],
+            "cages": list(default_preset["cages"]),
+        }
+
+    context = _build_workspace_context(
+        initial_mode="play",
+        initial_puzzle=initial_puzzle,
+    )
+    return render(request, "puzzles/workspace.html", context)
+
+
+@require_POST
+def new_play_puzzle_view(request: HttpRequest) -> HttpResponse:
+    """Serve a playable puzzle from the pre-warmed pool or generate one on demand.
+
+    Triggers ``replenish_puzzle_pool_task`` via ``enqueue_on_commit`` whenever
+    the matching pool bucket is running low.
+
+    Args:
+        request: Incoming HTTP POST request carrying ``{variant, difficulty}``.
+
+    Returns:
+        JSON payload with ``slug``, ``variant``, ``difficulty``, ``grid``,
+        ``cages``, ``solution``, ``share_url``, and ``print_url``.
+    """
+    client_id = get_client_identifier(request)
+    decision = check_rate_limit("solve", client_id)
+    if not decision.allowed:
+        return build_rate_limited_response(request, decision)
+
+    data, error_response = _parse_json_object(request)
+    if error_response is not None or data is None:
+        return error_response or _build_bad_request_response(
+            request,
+            error_code="invalid_json",
+            detail="Invalid JSON payload.",
+        )
+
+    variant = str(data.get("variant", Puzzle.Variant.CLASSIC)).strip().lower()
+    difficulty = str(data.get("difficulty", Puzzle.DifficultyTier.EASY)).strip().lower()
+
+    if variant not in {Puzzle.Variant.CLASSIC, Puzzle.Variant.KILLER}:
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_variant",
+            detail=f"Unsupported variant {variant!r}; expected 'classic' or 'killer'.",
+        )
+    if difficulty not in _PLAY_DIFFICULTY_TIERS:
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_difficulty",
+            detail=f"Unsupported difficulty {difficulty!r}.",
+        )
+
+    pool_qs = Puzzle.objects.filter(
+        variant=variant,
+        difficulty_tier=difficulty,
+        is_pool_puzzle=True,
+        solution_status=Puzzle.SolutionStatus.SOLVED_UNIQUE,
+    )
+    pool_count = pool_qs.count()
+    chosen_puzzle: Puzzle | None = None
+
+    if pool_count > 0:
+        selected_idx = secrets.randbelow(pool_count)
+        chosen_puzzle = pool_qs.order_by("pk")[selected_idx]
+
+    if pool_count <= 2:
+        enqueue_on_commit(
+            replenish_puzzle_pool_task,
+            variant=variant,
+            difficulty=difficulty,
+            target_count=5,
+        )
+
+    if chosen_puzzle is None:
+        difficulty_enum = DifficultyTier(difficulty)
+        try:
+            if variant == Puzzle.Variant.CLASSIC:
+                generated = generate_classic_puzzle(difficulty_enum, timeout_seconds=1.5)
+            else:
+                generated = generate_killer_puzzle(difficulty_enum, timeout_seconds=1.5)
+            chosen_puzzle, _created = get_or_create_puzzle(generated.puzzle)
+            if not chosen_puzzle.solution:
+                chosen_puzzle.solution = grid_to_string(generated.solution)
+                chosen_puzzle.solution_status = Puzzle.SolutionStatus.SOLVED_UNIQUE
+                chosen_puzzle.difficulty_tier = generated.report.tier.value
+                chosen_puzzle.difficulty_score = generated.report.score
+                chosen_puzzle.save(
+                    update_fields=[
+                        "solution",
+                        "solution_status",
+                        "difficulty_tier",
+                        "difficulty_score",
+                        "updated_at",
+                    ]
+                )
+        except SolverTimeoutError:
+            presets = get_sample_presets()
+            fallback_preset = next(
+                (preset for preset in presets if preset["variant"] == variant),
+                presets[0],
+            )
+            domain_puzzle = SudokuPuzzle.from_dict(
+                {
+                    "variant": fallback_preset["variant"],
+                    "grid": fallback_preset["grid"],
+                    "cages": fallback_preset["cages"],
+                }
+            )
+            chosen_puzzle, _created = get_or_create_puzzle(domain_puzzle)
+            if not chosen_puzzle.solution:
+                solve_res = solve_puzzle(domain_puzzle, max_solutions=1, timeout_seconds=2.0)
+                if solve_res.solutions:
+                    chosen_puzzle.solution = grid_to_string(solve_res.solutions[0])
+                    chosen_puzzle.solution_status = Puzzle.SolutionStatus.SOLVED_UNIQUE
+                    chosen_puzzle.save(update_fields=["solution", "solution_status", "updated_at"])
+
+    return JsonResponse(
+        {
+            "slug": chosen_puzzle.slug,
+            "variant": str(chosen_puzzle.variant),
+            "difficulty": chosen_puzzle.difficulty_tier or difficulty,
+            "grid": chosen_puzzle.givens,
+            "cages": list(chosen_puzzle.cages_json or []),
+            "solution": chosen_puzzle.solution,
+            "share_url": reverse("puzzles:puzzle_detail", kwargs={"slug": chosen_puzzle.slug}),
+            "print_url": reverse("puzzles:puzzle_print", kwargs={"slug": chosen_puzzle.slug}),
+        }
+    )
+
+
+@require_POST
+def import_puzzle_view(request: HttpRequest) -> HttpResponse:
+    """Parse and validate a Classic text or Killer JSON puzzle import payload.
+
+    Enforces sliding-window rate limits and the 64 KiB ``MAX_IMPORT_TEXT_BYTES``
+    size limit (HTTP 413). Returns normalized ``variant``, ``grid``, ``cages``,
+    and ``canonical_hash`` on success.
+
+    Args:
+        request: Incoming HTTP POST request carrying ``{"raw": "..."}`` or raw text.
+
+    Returns:
+        JSON puzzle payload (HTTP 200), HTTP 413 if oversized, or HTTP 400 with
+        structured diagnostics (or CSP-safe HTML banner for partial requests).
+    """
+    client_id = get_client_identifier(request)
+    decision = check_rate_limit("solve", client_id)
+    if not decision.allowed:
+        return build_rate_limited_response(request, decision)
+
+    if len(request.body) > MAX_IMPORT_TEXT_BYTES:
+        detail = f"Import payload exceeds maximum allowed size of {MAX_IMPORT_TEXT_BYTES} bytes."
+        if _is_partial_request(request):
+            html = (
+                '<div role="alert" data-puzzle-error-banner data-error-code="payload_too_large" '
+                'class="rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900 '
+                'dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-100">'
+                f'<p class="text-sm font-semibold">{escape(detail)}</p></div>'
+            )
+            return HttpResponse(html, status=413, content_type="text/html; charset=utf-8")
+        return JsonResponse({"error": "payload_too_large", "details": [detail]}, status=413)
+
+    try:
+        body_text = request.body.decode("utf-8")
+    except UnicodeDecodeError:
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_encoding",
+            detail="Import payload must be valid UTF-8 text.",
+        )
+
+    raw_text = body_text
+    content_type = request.content_type or ""
+    if "application/json" in content_type.lower():
+        try:
+            decoded = json.loads(body_text)
+        except json.JSONDecodeError:
+            decoded = None
+        if isinstance(decoded, dict) and "raw" in decoded:
+            raw_val = decoded["raw"]
+            if not isinstance(raw_val, str):
+                return JsonResponse(
+                    {"error": "invalid_import", "details": ["'raw' field must be a string."]},
+                    status=400,
+                )
+            raw_text = raw_val
+
+    if len(raw_text.encode("utf-8")) > MAX_IMPORT_TEXT_BYTES:
+        detail = f"Import text exceeds maximum allowed size of {MAX_IMPORT_TEXT_BYTES} bytes."
+        return JsonResponse({"error": "payload_too_large", "details": [detail]}, status=413)
+
+    try:
+        puzzle = parse_puzzle_text(raw_text)
+    except PuzzleValidationError as exc:
+        details = list(exc.errors)
+        if _is_partial_request(request):
+            items_html = "".join(f"<li>{escape(err)}</li>" for err in details)
+            html = (
+                '<div role="alert" data-puzzle-error-banner data-error-code="invalid_import" '
+                'class="rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900 '
+                'dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-100">'
+                f'<ul class="list-disc pl-5 text-sm">{items_html}</ul></div>'
+            )
+            return HttpResponse(html, status=400, content_type="text/html; charset=utf-8")
+        return JsonResponse({"error": "invalid_import", "details": details}, status=400)
+
+    return JsonResponse(
+        {
+            "variant": puzzle.variant.value,
+            "grid": puzzle.to_string(),
+            "cages": [cage.to_dict() for cage in puzzle.cages],
+            "canonical_hash": puzzle.canonical_hash(),
+        }
+    )
+
+
+@require_POST
+def export_puzzle_view(request: HttpRequest) -> HttpResponse:
+    """Export a validated Classic or Killer Sudoku puzzle as a string or canonical JSON.
+
+    Args:
+        request: Incoming HTTP POST request carrying a puzzle payload and ``format``.
+
+    Returns:
+        JSON response ``{"format": ..., "content": ...}`` or HTTP 400 on error.
+    """
+    parsed, error_response = parse_and_validate_puzzle_request(request)
+    if error_response is not None:
+        return error_response
+    if parsed is None:
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_payload",
+            detail="Puzzle payload failed validation.",
+        )
+
+    fmt = str(parsed.raw_data.get("format", "string")).strip().lower()
+    if fmt == "string":
+        if parsed.puzzle.variant is not PuzzleVariant.CLASSIC:
+            return _build_bad_request_response(
+                request,
+                error_code="invalid_export_format",
+                detail="Classic string export is only supported for Classic Sudoku puzzles.",
+            )
+        content = export_classic_string(parsed.puzzle)
+    elif fmt == "json":
+        if parsed.puzzle.variant is PuzzleVariant.KILLER:
+            content = export_killer_json(parsed.puzzle)
+        else:
+            content = json.dumps(
+                {
+                    "variant": PuzzleVariant.CLASSIC.value,
+                    "grid": parsed.puzzle.to_string(),
+                    "cages": [],
+                },
+                indent=2,
+            )
+    else:
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_export_format",
+            detail=f"Unsupported export format {fmt!r}; expected 'string' or 'json'.",
+        )
+
+    return JsonResponse({"format": fmt, "content": content})
+
+
+@require_POST
+def share_puzzle_view(request: HttpRequest) -> HttpResponse:
+    """Persist or deduplicate a puzzle and return its canonical share and print URLs.
+
+    Args:
+        request: Incoming HTTP POST request carrying a Classic or Killer puzzle payload.
+
+    Returns:
+        JSON response containing ``slug``, ``share_url``, and ``print_url``.
+    """
+    client_id = get_client_identifier(request)
+    decision = check_rate_limit("solve", client_id)
+    if not decision.allowed:
+        return build_rate_limited_response(request, decision)
+
+    parsed, error_response = parse_and_validate_puzzle_request(request)
+    if error_response is not None:
+        return error_response
+    if parsed is None:
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_payload",
+            detail="Puzzle payload failed validation.",
+        )
+
+    created_by = request.user if request.user.is_authenticated else None
+    puzzle, _created = get_or_create_puzzle(parsed.puzzle, created_by=created_by)
+    return JsonResponse(
+        {
+            "slug": puzzle.slug,
+            "share_url": reverse("puzzles:puzzle_detail", kwargs={"slug": puzzle.slug}),
+            "print_url": reverse("puzzles:puzzle_print", kwargs={"slug": puzzle.slug}),
+        }
+    )
+
+
+@require_GET
+def puzzle_detail_view(request: HttpRequest, slug: str) -> HttpResponse:
+    """Render a shareable puzzle permalink in Play or Solver mode with OpenGraph metadata.
+
+    Args:
+        request: Incoming HTTP GET request.
+        slug: Unique URL slug identifying the :class:`puzzles.models.Puzzle`.
+
+    Returns:
+        Rendered ``puzzles/workspace.html`` response or HTTP 404 for unknown slugs.
+    """
+    puzzle = get_object_or_404(Puzzle, slug=slug)
+    mode_param = request.GET.get("mode", "").strip().lower()
+    initial_mode = "solver" if mode_param == "solver" else "play"
+
+    is_saved = bool(
+        request.user.is_authenticated
+        and SavedPuzzle.objects.filter(user=request.user, puzzle=puzzle).exists()
+    )
+
+    variant_label = puzzle.get_variant_display()
+    difficulty_label = puzzle.get_difficulty_tier_display() if puzzle.difficulty_tier else "Custom"
+    clue_count = sum(1 for ch in puzzle.givens if ch != "0")
+    cage_count = len(puzzle.cages_json or [])
+    cage_suffix = f", {cage_count} cages" if puzzle.variant == Puzzle.Variant.KILLER else ""
+
+    og_title = f"{difficulty_label} {variant_label} Sudoku · {puzzle.slug}"
+    og_description = (
+        f"Play or solve this {difficulty_label.lower()} {variant_label} Sudoku "
+        f"({clue_count} clues{cage_suffix})."
+    )
+
+    context = _build_workspace_context(
+        initial_mode=initial_mode,
+        initial_puzzle=_serialize_puzzle_for_workspace(puzzle),
+        extra={
+            "puzzle_obj": puzzle,
+            "is_saved": is_saved,
+            "og_title": og_title,
+            "og_description": og_description,
+        },
+    )
+    return render(request, "puzzles/workspace.html", context)
+
+
+@require_GET
+def puzzle_print_view(request: HttpRequest, slug: str) -> HttpResponse:
+    """Render a print-optimized single-page sheet for a Classic or Killer puzzle.
+
+    Supports ``?solution=1`` to append a second solution page separated by a
+    CSS print page break.
+
+    Args:
+        request: Incoming HTTP GET request.
+        slug: Unique URL slug identifying the :class:`puzzles.models.Puzzle`.
+
+    Returns:
+        Rendered ``puzzles/print.html`` response or HTTP 404 for unknown slugs.
+    """
+    puzzle = get_object_or_404(Puzzle, slug=slug)
+    include_solution = request.GET.get("solution", "").strip().lower() in {"1", "true", "yes"}
+
+    solution_str = puzzle.solution
+    if include_solution and not solution_str:
+        solve_res = solve_puzzle(puzzle.to_domain_puzzle(), max_solutions=1, timeout_seconds=2.0)
+        if solve_res.status in (SolveStatus.SOLVED_UNIQUE, SolveStatus.SOLVED_MULTIPLE):
+            solution_str = grid_to_string(solve_res.solutions[0])
+
+    print_rows = _build_print_grid_rows(puzzle, solution=solution_str)
+    clue_count = sum(1 for ch in puzzle.givens if ch != "0")
+    cage_count = len(puzzle.cages_json or [])
+
+    context: dict[str, Any] = {
+        "puzzle": puzzle,
+        "variant_label": puzzle.get_variant_display(),
+        "difficulty_label": (
+            puzzle.get_difficulty_tier_display() if puzzle.difficulty_tier else "Custom"
+        ),
+        "clue_count": clue_count,
+        "cage_count": cage_count,
+        "include_solution": include_solution,
+        "has_solution": bool(solution_str),
+        "print_rows": print_rows,
+    }
+    return render(request, "puzzles/print.html", context)
+
+
+@require_GET
+def daily_hub_view(request: HttpRequest) -> HttpResponse:
+    """Render the Daily Challenge Hub and browsable archive of UTC challenges.
+
+    Strictly filters out future-dated challenges (``challenge_date <= today``)
+    so pre-generated challenges are never leaked early.
+
+    Args:
+        request: Incoming HTTP GET request.
+
+    Returns:
+        Rendered ``puzzles/daily.html`` document or ``#daily_archive`` partial.
+    """
+    today = timezone.now().date()
+    published_qs = (
+        DailyChallenge.objects.filter(challenge_date__lte=today)
+        .select_related("puzzle")
+        .order_by("-challenge_date", "variant")
+    )
+    today_challenges = list(published_qs.filter(challenge_date=today))
+    archive_challenges = list(published_qs[:60])
+
+    attempts_qs = _get_daily_attempts_queryset(request)
+    completed_pairs = list(
+        attempts_qs.values_list("daily_challenge_id", "daily_challenge__challenge_date")
+    )
+    completed_challenge_ids = {pair[0] for pair in completed_pairs if pair[0] is not None}
+    completed_dates = [pair[1] for pair in completed_pairs if pair[1] is not None]
+    current_streak, longest_streak = compute_daily_streaks(completed_dates, today=today)
+
+    context: dict[str, Any] = {
+        "today_iso": today.isoformat(),
+        "today_challenges": today_challenges,
+        "archive_challenges": archive_challenges,
+        "completed_challenge_ids": completed_challenge_ids,
+        "current_streak": current_streak,
+        "longest_streak": longest_streak,
+    }
+    if _is_partial_request(request):
+        return render(request, "puzzles/daily.html#daily_archive", context)
+    return render(request, "puzzles/daily.html", context)
+
+
+@require_GET
+def daily_play_view(request: HttpRequest, challenge_date: str, variant: str) -> HttpResponse:
+    """Render a published Daily Challenge in Play Mode with strict future-date gating.
+
+    Args:
+        request: Incoming HTTP GET request.
+        challenge_date: ISO-8601 date string (``YYYY-MM-DD``).
+        variant: Rule variant string (``"classic"`` or ``"killer"``).
+
+    Returns:
+        Rendered ``puzzles/workspace.html`` in Play Mode, or HTTP 404 if the
+        date is invalid, in the future, or no challenge exists.
+    """
+    try:
+        parsed_date = date.fromisoformat(challenge_date)
+    except ValueError as exc:
+        raise Http404("Invalid daily challenge date.") from exc
+
+    today = timezone.now().date()
+    if parsed_date > today:
+        raise Http404("Daily challenge is not yet published.")
+
+    normalized_variant = variant.strip().lower()
+    if normalized_variant not in {Puzzle.Variant.CLASSIC, Puzzle.Variant.KILLER}:
+        raise Http404("Unknown puzzle variant.")
+
+    challenge = get_object_or_404(
+        DailyChallenge.objects.select_related("puzzle"),
+        challenge_date=parsed_date,
+        variant=normalized_variant,
+    )
+    context = _build_workspace_context(
+        initial_mode="play",
+        initial_puzzle=_serialize_puzzle_for_workspace(
+            challenge.puzzle,
+            daily_challenge_id=challenge.pk,
+        ),
+        extra={"daily_challenge": challenge},
+    )
+    return render(request, "puzzles/workspace.html", context)
+
+
+@require_POST
+def daily_submit_view(request: HttpRequest) -> HttpResponse:
+    """Verify a submitted Daily Challenge solution server-side and record a ``SolveAttempt``.
+
+    Enforces strict future-date gating, validates all 81 digits against the
+    authoritative domain puzzle via :func:`is_valid_solution`, persists a
+    :class:`SolveAttempt` for the authenticated user or anonymous session token,
+    and returns updated UTC streaks.
+
+    Args:
+        request: Incoming HTTP POST request with JSON completion payload.
+
+    Returns:
+        JSON payload ``{verified, attempt_id, current_streak, longest_streak}``
+        on HTTP 200, HTTP 404 if the challenge is missing/future, or HTTP 400
+        if the solution is invalid.
+    """
+    client_id = get_client_identifier(request)
+    decision = check_rate_limit("solve", client_id)
+    if not decision.allowed:
+        return build_rate_limited_response(request, decision)
+
+    data, error_response = _parse_json_object(request)
+    if error_response is not None or data is None:
+        return error_response or _build_bad_request_response(
+            request,
+            error_code="invalid_json",
+            detail="Invalid JSON payload.",
+        )
+
+    raw_challenge_id = data.get("daily_challenge_id")
+    if isinstance(raw_challenge_id, bool) or not isinstance(raw_challenge_id, int):
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_daily_challenge",
+            detail="daily_challenge_id must be an integer.",
+        )
+
+    today = timezone.now().date()
+    challenge = (
+        DailyChallenge.objects.select_related("puzzle")
+        .filter(pk=raw_challenge_id, challenge_date__lte=today)
+        .first()
+    )
+    if challenge is None:
+        raise Http404("Daily challenge not found.")
+
+    raw_grid = data.get("grid")
+    digits: list[int] | None = None
+    if isinstance(raw_grid, str) and len(raw_grid) == CELL_COUNT and raw_grid.isdigit():
+        digits = [int(ch) for ch in raw_grid]
+    elif (
+        isinstance(raw_grid, list)
+        and len(raw_grid) == CELL_COUNT
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in raw_grid)
+    ):
+        digits = list(raw_grid)
+
+    if digits is None or not is_valid_solution(challenge.puzzle.to_domain_puzzle(), digits):
+        return _build_bad_request_response(
+            request,
+            error_code="invalid_solution",
+            detail="Submitted grid is not a valid solution for this daily challenge.",
+        )
+
+    raw_elapsed = data.get("elapsed_seconds", 0)
+    raw_hints = data.get("hints_used", 0)
+    raw_mistakes = data.get("mistakes_count", 0)
+
+    elapsed_seconds = (
+        max(0, raw_elapsed)
+        if isinstance(raw_elapsed, int) and not isinstance(raw_elapsed, bool)
+        else 0
+    )
+    hints_used = (
+        max(0, min(32767, raw_hints))
+        if isinstance(raw_hints, int) and not isinstance(raw_hints, bool)
+        else 0
+    )
+    mistakes_count = (
+        max(0, min(32767, raw_mistakes))
+        if isinstance(raw_mistakes, int) and not isinstance(raw_mistakes, bool)
+        else 0
+    )
+
+    user: Any = request.user if request.user.is_authenticated else None
+    session_token = ""
+    if user is None:
+        existing_token = request.session.get("sudoku_session_token")
+        if isinstance(existing_token, str) and existing_token:
+            session_token = existing_token
+        else:
+            session_token = secrets.token_urlsafe(16)
+            request.session["sudoku_session_token"] = session_token
+
+    attempt = SolveAttempt.objects.create(
+        puzzle=challenge.puzzle,
+        user=user,
+        daily_challenge=challenge,
+        session_token=session_token,
+        elapsed_seconds=elapsed_seconds,
+        hints_used=hints_used,
+        mistakes_count=mistakes_count,
+    )
+
+    completed_dates = list(
+        _get_daily_attempts_queryset(request).values_list(
+            "daily_challenge__challenge_date",
+            flat=True,
+        )
+    )
+    current_streak, longest_streak = compute_daily_streaks(completed_dates, today=today)
+
+    return JsonResponse(
+        {
+            "verified": True,
+            "attempt_id": attempt.pk,
+            "current_streak": current_streak,
+            "longest_streak": longest_streak,
+        }
+    )
