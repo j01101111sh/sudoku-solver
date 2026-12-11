@@ -8,11 +8,17 @@
   </head>
   <body class="min-h-full bg-slate-50 text-slate-900 antialiased transition-colors dark:bg-slate-950 dark:text-slate-100">
     <header class="border-b border-slate-200 bg-white/80 backdrop-blur dark:border-slate-800 dark:bg-slate-900/80">
-      <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
+      <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
         <a href="{% url 'puzzles:home' %}" class="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
           Sudoku &amp; Killer Solver
         </a>
-        <nav class="flex items-center gap-4" aria-label="Primary navigation">
+        <nav class="flex flex-wrap items-center gap-4" aria-label="Primary navigation">
+          <a href="{% url 'puzzles:workspace' %}" class="text-sm font-medium text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-indigo-400">
+            Solver
+          </a>
+          <a href="{% url 'puzzles:killer_combinations' %}" class="text-sm font-medium text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-indigo-400">
+            Killer Calculator
+          </a>
           <a href="{% url 'healthz' %}" class="text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
             Health
           </a>
@@ -31,12 +37,18 @@
       </div>
     </header>
 
-    <main class="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+    <main class="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       {% block content %}{% endblock %}
     </main>
 
+    <div
+      id="toast-region"
+      aria-live="polite"
+      class="pointer-events-none fixed right-4 bottom-4 z-50 flex max-w-sm flex-col gap-2"
+    ></div>
+
     <footer class="border-t border-slate-200 py-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-      <div class="mx-auto max-w-5xl px-4 sm:px-6">
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
         Built with Python 3.14, Django 6.0, TypeScript 7.0, and Tailwind CSS v4.
       </div>
     </footer>
