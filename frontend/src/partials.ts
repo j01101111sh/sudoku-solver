@@ -44,6 +44,9 @@ export interface PartialRequestOptions {
 /** Callback invoked when a delegated partial trigger fails to fetch or swap. */
 export type PartialErrorHandler = (error: unknown, trigger: HTMLElement) => void;
 
+/** Visual severity variants supported by {@link showToast}. */
+export type ToastVariant = "info" | "success" | "error";
+
 /** Error thrown when a partial fragment request receives a non-2xx HTTP response. */
 export class PartialRequestError extends Error {
   /** HTTP status code returned by the server. */
@@ -55,20 +58,25 @@ export class PartialRequestError extends Error {
   /** Endpoint URL that failed to load. */
   public readonly url: string;
 
+  /** Optional raw response body returned alongside the non-2xx status. */
+  public readonly responseText: string;
+
   /**
    * Creates a new {@link PartialRequestError}.
    *
    * @param url - Requested partial endpoint URL.
    * @param status - HTTP response status code.
    * @param statusText - HTTP response status text.
+   * @param responseText - Optional response body text.
    */
-  public constructor(url: string, status: number, statusText: string) {
+  public constructor(url: string, status: number, statusText: string, responseText = "") {
     const detail = statusText.length > 0 ? `${status} ${statusText}` : `${status}`;
     super(`Partial request to "${url}" failed with HTTP ${detail}`);
     this.name = "PartialRequestError";
     this.url = url;
     this.status = status;
     this.statusText = statusText;
+    this.responseText = responseText;
   }
 }
 
@@ -199,18 +207,21 @@ export async function fetchPartial(
   }
 
   const response = await fetch(url, requestInit);
+  const responseText = await response.text();
   if (!response.ok) {
-    throw new PartialRequestError(url, response.status, response.statusText);
+    throw new PartialRequestError(url, response.status, response.statusText, responseText);
   }
 
-  return response.text();
+  return responseText;
 }
 
 /**
  * Safely parses an HTML fragment via `DOMParser` and replaces a target element's children.
  *
- * Defensively strips all `<script>` nodes and inline `on*` event handler attributes
- * before importing nodes into the target's document, keeping updates CSP-safe.
+ * Defensively strips all executable `<script>` nodes (retaining inert
+ * `<script type="application/json">` data blocks emitted by Django's `json_script`)
+ * and all inline `on*` event handler attributes before importing nodes into the
+ * target's document, keeping updates CSP-safe.
  *
  * @param target - Container DOM element whose children will be replaced.
  * @param html - HTML fragment markup returned by a Django partial view.
@@ -220,7 +231,10 @@ export function swapPartial(target: Element, html: string): void {
   const parsedDocument = parser.parseFromString(html, "text/html");
 
   for (const scriptNode of parsedDocument.body.querySelectorAll("script")) {
-    scriptNode.remove();
+    const scriptType = (scriptNode.getAttribute("type") ?? "").trim().toLowerCase();
+    if (scriptType !== "application/json") {
+      scriptNode.remove();
+    }
   }
 
   for (const element of parsedDocument.body.querySelectorAll("*")) {
@@ -335,3 +349,84 @@ export function initPartialTriggers(
     root.removeEventListener("click", handleClick);
   };
 }
+
+/** CSS utility classes applied per {@link ToastVariant}. */
+const TOAST_VARIANT_CLASSES: Readonly<Record<ToastVariant, readonly string[]>> = {
+  info: [
+    "border-slate-300",
+    "bg-white",
+    "text-slate-900",
+    "dark:border-slate-700",
+    "dark:bg-slate-800",
+    "dark:text-slate-100",
+  ],
+  success: [
+    "border-emerald-300",
+    "bg-emerald-50",
+    "text-emerald-950",
+    "dark:border-emerald-800",
+    "dark:bg-emerald-950",
+    "dark:text-emerald-100",
+  ],
+  error: [
+    "border-rose-300",
+    "bg-rose-50",
+    "text-rose-950",
+    "dark:border-rose-800",
+    "dark:bg-rose-950",
+    "dark:text-rose-100",
+  ],
+};
+
+/** Default auto-dismiss duration for toast notifications in milliseconds. */
+const TOAST_DISMISS_MS = 4500;
+
+/**
+ * Displays a transient, CSP-safe toast notification inside `#toast-region`.
+ *
+ * Uses CSS classes only (zero inline `style` attributes) and auto-dismisses
+ * after a brief delay.
+ *
+ * @param message - Human-readable notification text.
+ * @param variant - Visual severity (`"info"`, `"success"`, or `"error"`). Defaults to `"info"`.
+ * @param root - Target document containing `#toast-region`. Defaults to `document`.
+ * @returns The created toast element, or `null` if `#toast-region` is absent.
+ */
+export function showToast(
+  message: string,
+  variant: ToastVariant = "info",
+  root: Document = document,
+): HTMLDivElement | null {
+  const region = root.getElementById("toast-region");
+  if (region === null) {
+    return null;
+  }
+
+  const toast = root.createElement("div");
+  toast.setAttribute("role", variant === "error" ? "alert" : "status");
+  toast.setAttribute("data-toast", "");
+  toast.setAttribute("data-toast-variant", variant);
+  toast.classList.add(
+    "pointer-events-auto",
+    "rounded-xl",
+    "border",
+    "px-4",
+    "py-2.5",
+    "text-sm",
+    "font-medium",
+    "shadow-md",
+    ...TOAST_VARIANT_CLASSES[variant],
+  );
+  toast.textContent = message;
+
+  region.append(toast);
+
+  if (typeof setTimeout === "function") {
+    setTimeout(() => {
+      toast.remove();
+    }, TOAST_DISMISS_MS);
+  }
+
+  return toast;
+}
+
