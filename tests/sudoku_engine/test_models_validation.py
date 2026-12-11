@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-from collections.abc import Callable
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -261,9 +261,8 @@ def test_killer_cage_from_dict_rejects_malformed_inputs(
 
 def test_killer_cage_from_dict_rejects_non_mapping() -> None:
     """Verify non-mapping input to KillerCage.from_dict raises PuzzleValidationError."""
-    from_dict_fn: Callable[..., KillerCage] = KillerCage.from_dict
     with pytest.raises(PuzzleValidationError):
-        from_dict_fn(["not", "a", "mapping"])
+        KillerCage.from_dict(cast(Any, ["not", "a", "mapping"]))
 
 
 def test_sudoku_puzzle_from_string_and_round_trip() -> None:
@@ -289,9 +288,8 @@ def test_sudoku_puzzle_from_string_and_round_trip() -> None:
         SudokuPuzzle.from_string("X" + VALID_CLASSIC_STRING[1:])
     assert "X" in exc_chars.value.errors[0]
 
-    from_string_fn: Callable[..., SudokuPuzzle] = SudokuPuzzle.from_string
     with pytest.raises(PuzzleValidationError):
-        from_string_fn(12345)
+        SudokuPuzzle.from_string(cast(Any, 12345))
 
 
 def test_sudoku_puzzle_from_dict_and_to_dict_all_grid_shapes() -> None:
@@ -358,9 +356,8 @@ def test_sudoku_puzzle_from_dict_rejects_malformed_payloads(
 
 def test_sudoku_puzzle_from_dict_rejects_non_mapping() -> None:
     """Verify non-mapping input to SudokuPuzzle.from_dict raises PuzzleValidationError."""
-    from_dict_fn: Callable[..., SudokuPuzzle] = SudokuPuzzle.from_dict
     with pytest.raises(PuzzleValidationError):
-        from_dict_fn(["invalid"])
+        SudokuPuzzle.from_dict(cast(Any, ["invalid"]))
 
 
 def test_solver_result_step_and_difficulty_report_models() -> None:
