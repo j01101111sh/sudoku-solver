@@ -950,11 +950,12 @@ def play_workspace(request: HttpRequest) -> HttpResponse:
         initial_puzzle = _serialize_puzzle_for_workspace(pool_puzzle)
     else:
         default_preset = get_sample_presets()[0]
+        raw_cages = default_preset.get("cages")
         initial_puzzle = {
             "variant": default_preset["variant"],
             "difficulty": default_preset["difficulty"],
             "grid": default_preset["grid"],
-            "cages": list(default_preset["cages"]),
+            "cages": list(raw_cages) if isinstance(raw_cages, list) else [],
         }
 
     context = _build_workspace_context(

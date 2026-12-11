@@ -385,7 +385,7 @@ class SolveAttempt(models.Model):
         indexes = [
             models.Index(
                 fields=["user", "completed_at"],
-                name="solveattempt_user_completed_idx",
+                name="solveattempt_user_done_idx",
             ),
         ]
 

@@ -90,7 +90,7 @@ def test_migration_0002_and_admin_registrations() -> None:
     assert isinstance(admin.site._registry[SavedPuzzle], SavedPuzzleAdmin)
 
     attempt_index_names = {idx.name for idx in SolveAttempt._meta.indexes}
-    assert "solveattempt_user_completed_idx" in attempt_index_names
+    assert "solveattempt_user_done_idx" in attempt_index_names
 
     saved_constraint_names = {c.name for c in SavedPuzzle._meta.constraints}
     assert "unique_saved_puzzle_per_user" in saved_constraint_names
@@ -102,7 +102,7 @@ def test_migration_0002_and_admin_registrations() -> None:
     assert {"SolveAttempt", "SavedPuzzle"} <= created_models
 
     added_index_names = {op.index.name for op in operations if isinstance(op, migrations.AddIndex)}
-    assert "solveattempt_user_completed_idx" in added_index_names
+    assert "solveattempt_user_done_idx" in added_index_names
 
     added_constraints = [
         op.constraint for op in operations if isinstance(op, migrations.AddConstraint)

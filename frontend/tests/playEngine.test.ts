@@ -300,6 +300,7 @@ describe("isEntryMistake", () => {
     expect(isEntryMistake(0, 5, values, [], null, "conflicts")).toBe(false);
 
     // Killer cage duplicate, sum overflow, and completed sum mismatch
+    const killerValues = createEmptyValues();
     const cages: KillerCage[] = [
       {
         id: 1,
@@ -310,11 +311,11 @@ describe("isEntryMistake", () => {
         targetSum: 10,
       },
     ];
-    values[40] = 6; // (4,4)
-    expect(isEntryMistake(41, 6, values, cages, null, "conflicts")).toBe(true); // cage duplicate + overflow
-    expect(isEntryMistake(41, 5, values, cages, null, "conflicts")).toBe(true); // 6 + 5 = 11 > 10
-    expect(isEntryMistake(41, 3, values, cages, null, "conflicts")).toBe(true); // full cage 6 + 3 = 9 != 10
-    expect(isEntryMistake(41, 4, values, cages, null, "conflicts")).toBe(false); // 6 + 4 = 10 valid
+    killerValues[40] = 6; // (4,4)
+    expect(isEntryMistake(41, 6, killerValues, cages, null, "conflicts")).toBe(true); // cage duplicate + overflow
+    expect(isEntryMistake(41, 5, killerValues, cages, null, "conflicts")).toBe(true); // 6 + 5 = 11 > 10
+    expect(isEntryMistake(41, 3, killerValues, cages, null, "conflicts")).toBe(true); // full cage 6 + 3 = 9 != 10
+    expect(isEntryMistake(41, 4, killerValues, cages, null, "conflicts")).toBe(false); // 6 + 4 = 10 valid
   });
 
   it("checks against solution81 in 'solution' mode and falls back to 'conflicts' when null", () => {

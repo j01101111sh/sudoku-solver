@@ -761,15 +761,21 @@ describe("workspaceController Epic 5 Play Mode, Import/Export, and Share", () =>
   });
 
   it("fills auto-candidates, auto-cleans peer pencil marks, highlights mistakes, and triggers Victory + Daily submit", async () => {
-    // Board with two empty cells: index 0 (solution=5) and index 1 (solution=3)
-    const twoMissingGrid = `00${SAMPLE_SOLUTION_81.slice(2)}`;
+    // Clear (0,0)=5, (0,1)=3, (3,1)=5 (idx 28), and (8,0)=3 (idx 72) so cells 0 and 1 both genuinely have candidates {3, 5}.
+    const gridChars = Array.from(SAMPLE_SOLUTION_81);
+    gridChars[0] = "0";
+    gridChars[1] = "0";
+    gridChars[28] = "0";
+    gridChars[72] = "0";
+    const fourMissingGrid = gridChars.join("");
+
     mountEpic5WorkspaceControls({
       initialMode: "play",
       initialPuzzle: {
         slug: "daily-2026-12-11-classic",
         variant: "classic",
         difficulty: "medium",
-        grid: twoMissingGrid,
+        grid: fourMissingGrid,
         cages: [],
         solution: SAMPLE_SOLUTION_81,
         daily_challenge_id: 42,
@@ -804,13 +810,22 @@ describe("workspaceController Epic 5 Play Mode, Import/Export, and Share", () =>
     workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
     expect(cells[0]?.classList.contains("cell-mistake")).toBe(true);
     expect(cells[1]?.querySelector(".pencil-corner")?.textContent).not.toContain("3");
+    expect(cells[1]?.querySelector(".pencil-corner")?.textContent).toContain("5");
 
     // Fix cell 0 to 5 -> clears mistake highlight
     workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true }));
     expect(cells[0]?.classList.contains("cell-mistake")).toBe(false);
 
-    // Move to cell 1 and enter 3 -> Victory modal revealed + POST /daily/submit/
+    // Fill remaining 3 cells (idx 1 -> 3, idx 28 -> 5, idx 72 -> 3) -> Victory modal revealed + POST /daily/submit/
     workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
+
+    cells[28]?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true }));
+
+    cells[72]?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
     await flushAsyncWork();
 

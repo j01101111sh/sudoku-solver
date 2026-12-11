@@ -104,7 +104,7 @@ class Migration(migrations.Migration):
             model_name="solveattempt",
             index=models.Index(
                 fields=["user", "completed_at"],
-                name="solveattempt_user_completed_idx",
+                name="solveattempt_user_done_idx",
             ),
         ),
         migrations.AddConstraint(

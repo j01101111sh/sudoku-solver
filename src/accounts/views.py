@@ -43,8 +43,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-_VARIANT_LABELS: dict[str, str] = dict(Puzzle.Variant.choices)
-_DIFFICULTY_LABELS: dict[str, str] = dict(Puzzle.DifficultyTier.choices)
+_VARIANT_LABELS: dict[str, str] = {str(k): str(v) for k, v in Puzzle.Variant.choices}
+_DIFFICULTY_LABELS: dict[str, str] = {str(k): str(v) for k, v in Puzzle.DifficultyTier.choices}
 
 
 def _is_partial_request(request: HttpRequest) -> bool:
