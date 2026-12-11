@@ -27,6 +27,14 @@ from sudoku_engine.generator import (
     generate_killer_puzzle,
 )
 from sudoku_engine.grading import grade_puzzle
+from sudoku_engine.io import (
+    MAX_IMPORT_TEXT_BYTES,
+    export_classic_string,
+    export_killer_json,
+    parse_classic_string,
+    parse_killer_json,
+    parse_puzzle_text,
+)
 from sudoku_engine.logical_solver import (
     TECHNIQUE_WEIGHTS,
     LogicalSolveResult,
@@ -89,6 +97,7 @@ __all__ = [
     "COL_CELLS",
     "FULL_BOARD_SUM",
     "MAX_CAGE_SUM",
+    "MAX_IMPORT_TEXT_BYTES",
     "MIN_CAGE_SUM",
     "PACKAGE_NAME",
     "ROW_CELLS",
@@ -121,6 +130,8 @@ __all__ = [
     "count_solutions",
     "derive_rule_of_45_cages",
     "digits_to_mask",
+    "export_classic_string",
+    "export_killer_json",
     "generate_classic_puzzle",
     "generate_killer_puzzle",
     "get_cage_combination_masks",
@@ -130,6 +141,9 @@ __all__ = [
     "grade_puzzle",
     "is_valid_solution",
     "mask_to_digits",
+    "parse_classic_string",
+    "parse_killer_json",
+    "parse_puzzle_text",
     "replay_steps",
     "solve_logically",
     "solve_puzzle",
