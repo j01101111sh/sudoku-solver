@@ -101,7 +101,7 @@ def test_play_workspace_renders_play_mode_and_csp_safe(client: Client) -> None:
     assert len(initial_data["grid"]) == 81
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 def test_new_play_puzzle_pulls_from_pool_and_triggers_replenish(client: Client) -> None:
     """POST /play/new/ returns a ready pool puzzle and enqueues replenishment when pool is low."""
     pool_puzzle = Puzzle.from_domain_puzzle(CLASSIC_EASY, is_pool_puzzle=True)

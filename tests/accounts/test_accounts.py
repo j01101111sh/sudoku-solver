@@ -148,7 +148,7 @@ def test_user_registration_login_and_post_only_logout(client: Client) -> None:
     assert login_response["Location"] == reverse("accounts:dashboard")
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 def test_password_reset_dispatches_email_and_prevents_enumeration(
     client: Client,
     mailoutbox: list[Any],
