@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import secrets
 import time
 from typing import Any, Final, Protocol
 
 from django.conf import settings
+from django.core.mail import send_mail
 from django.db import transaction
 from django.tasks import task
 from django.utils import timezone
 
-from puzzles.models import Puzzle, SolveJob
+from puzzles.models import DailyChallenge, Puzzle, SolveJob
 from sudoku_engine.exceptions import SolverTimeoutError
 from sudoku_engine.generator import generate_classic_puzzle, generate_killer_puzzle
 from sudoku_engine.models import DifficultyTier, PuzzleVariant, SolveStatus
@@ -23,9 +25,11 @@ __all__ = [
     "DEFAULT_SOLVER_TASK_TIMEOUT_SECONDS",
     "EnqueueableTask",
     "enqueue_on_commit",
+    "generate_daily_challenges_task",
     "generate_token",
     "ping_worker",
     "replenish_puzzle_pool_task",
+    "send_account_email_task",
     "solve_puzzle_task",
 ]
 
@@ -506,4 +510,254 @@ def replenish_puzzle_pool_task(
         "total": total_count,
         "target": target_count,
         "duration_ms": duration_ms,
+    }
+
+
+def _generate_unique_daily_puzzle(
+    puzzle_variant: PuzzleVariant,
+    *,
+    deadline: float,
+    max_attempts: int = 5,
+) -> Puzzle | None:
+    """Generate and persist a unique solved puzzle for a daily challenge slot.
+
+    Args:
+        puzzle_variant: Rule variant (Classic or Killer) to generate.
+        deadline: Monotonic perf_counter deadline bounding generator work.
+        max_attempts: Maximum generation retries if duplicate hashes occur.
+
+    Returns:
+        Persisted :class:`puzzles.models.Puzzle` instance, or ``None`` if the
+        generator time budget is exhausted before a unique puzzle is produced.
+    """
+    from puzzles.services.solver_service import grid_to_string
+
+    for _ in range(max_attempts):
+        remaining_seconds = deadline - time.perf_counter()
+        if remaining_seconds <= 0.0:
+            return None
+
+        try:
+            if puzzle_variant is PuzzleVariant.CLASSIC:
+                generated = generate_classic_puzzle(
+                    DifficultyTier.EASY,
+                    timeout_seconds=remaining_seconds,
+                )
+            else:
+                generated = generate_killer_puzzle(
+                    DifficultyTier.EASY,
+                    timeout_seconds=remaining_seconds,
+                )
+        except SolverTimeoutError:
+            logger.warning(
+                "Generator timed out creating daily %s puzzle",
+                puzzle_variant.value,
+                extra={
+                    "event": "daily_challenge_generation_timeout",
+                    "variant": puzzle_variant.value,
+                    "queue_name": "generator",
+                },
+            )
+            return None
+
+        canonical_hash = generated.puzzle.canonical_hash()
+        if Puzzle.objects.filter(canonical_hash=canonical_hash).exists():
+            continue
+
+        puzzle = Puzzle.from_domain_puzzle(generated.puzzle, is_pool_puzzle=False)
+        puzzle.solution = grid_to_string(generated.solution)
+        puzzle.solution_status = Puzzle.SolutionStatus.SOLVED_UNIQUE
+        puzzle.difficulty_tier = generated.report.tier.value
+        puzzle.difficulty_score = generated.report.score
+        puzzle.save()
+        return puzzle
+
+    return None
+
+
+@task(queue_name="generator")
+def generate_daily_challenges_task(
+    days_ahead: int = 7,
+    start_date_iso: str | None = None,
+) -> dict[str, object]:
+    """Idempotently schedule Classic and Killer daily challenges for upcoming UTC days.
+
+    For each day in ``[start_date .. start_date + days_ahead - 1]`` and each
+    variant (``classic``, ``killer``), skips slots that already have a
+    :class:`puzzles.models.DailyChallenge`, otherwise selects an unused pool
+    puzzle or generates a fresh unique puzzle, persists the challenge, and
+    warms the Redis solution cache.
+
+    Args:
+        days_ahead: Positive integer number of consecutive days to populate.
+        start_date_iso: Optional ISO-8601 start date (``YYYY-MM-DD``). Defaults
+            to the current UTC date when omitted.
+
+    Returns:
+        A JSON-serializable summary dictionary containing ``created``,
+        ``skipped``, ``days_ahead``, and ``start_date``.
+
+    Raises:
+        ValueError: If ``days_ahead`` is not an integer >= 1 or
+            ``start_date_iso`` is not a valid ``YYYY-MM-DD`` ISO date string.
+    """
+    if isinstance(days_ahead, bool) or not isinstance(days_ahead, int) or days_ahead < 1:
+        msg = f"days_ahead must be an integer >= 1, got {days_ahead!r}."
+        raise ValueError(msg)
+
+    if start_date_iso is None:
+        start_date = timezone.now().date()
+    else:
+        if not isinstance(start_date_iso, str):
+            msg = f"start_date_iso must be a YYYY-MM-DD string, got {start_date_iso!r}."
+            raise ValueError(msg)
+        try:
+            start_date = datetime.date.fromisoformat(start_date_iso)
+        except ValueError as exc:
+            msg = f"Invalid start_date_iso {start_date_iso!r}; expected YYYY-MM-DD."
+            raise ValueError(msg) from exc
+
+    from puzzles.services.solver_service import CachedSolvePayload, set_cached_solution
+
+    timeout_seconds = _get_generator_task_timeout_seconds()
+    started = time.perf_counter()
+    deadline = started + timeout_seconds
+    created_count = 0
+    skipped_count = 0
+
+    for offset in range(days_ahead):
+        challenge_day = start_date + datetime.timedelta(days=offset)
+        for puzzle_variant in (PuzzleVariant.CLASSIC, PuzzleVariant.KILLER):
+            variant_str = puzzle_variant.value
+            if DailyChallenge.objects.filter(
+                challenge_date=challenge_day,
+                variant=variant_str,
+            ).exists():
+                skipped_count += 1
+                continue
+
+            chosen_puzzle = (
+                Puzzle.objects.filter(
+                    variant=variant_str,
+                    is_pool_puzzle=True,
+                    solution_status=Puzzle.SolutionStatus.SOLVED_UNIQUE,
+                    daily_challenges__isnull=True,
+                )
+                .order_by("created_at", "pk")
+                .first()
+            )
+
+            if chosen_puzzle is None:
+                chosen_puzzle = _generate_unique_daily_puzzle(
+                    puzzle_variant,
+                    deadline=deadline,
+                )
+                if chosen_puzzle is None:
+                    continue
+
+            with transaction.atomic():
+                _challenge, was_created = DailyChallenge.objects.get_or_create(
+                    challenge_date=challenge_day,
+                    variant=variant_str,
+                    defaults={"puzzle": chosen_puzzle},
+                )
+
+            if not was_created:
+                skipped_count += 1
+                continue
+
+            if chosen_puzzle.solution is not None:
+                payload = CachedSolvePayload(
+                    canonical_hash=chosen_puzzle.canonical_hash,
+                    solution=chosen_puzzle.solution,
+                    second_solution=chosen_puzzle.second_solution,
+                    solution_status=str(chosen_puzzle.solution_status),
+                    difficulty_tier=chosen_puzzle.difficulty_tier,
+                    difficulty_score=chosen_puzzle.difficulty_score,
+                    steps_json=list(chosen_puzzle.steps_json or []),
+                )
+                set_cached_solution(payload)
+
+            created_count += 1
+
+    duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+    logger.info(
+        "Generated daily challenges: created=%d skipped=%d start_date=%s days_ahead=%d",
+        created_count,
+        skipped_count,
+        start_date.isoformat(),
+        days_ahead,
+        extra={
+            "event": "daily_challenges_generated",
+            "created_count": created_count,
+            "skipped_count": skipped_count,
+            "days_ahead": days_ahead,
+            "start_date": start_date.isoformat(),
+            "duration_ms": duration_ms,
+            "queue_name": "generator",
+        },
+    )
+    return {
+        "created": created_count,
+        "skipped": skipped_count,
+        "days_ahead": days_ahead,
+        "start_date": start_date.isoformat(),
+    }
+
+
+@task(queue_name="default")
+def send_account_email_task(
+    subject: str,
+    body: str,
+    recipient_email: str,
+) -> dict[str, str]:
+    """Send a plain-text transactional account email in the background.
+
+    Args:
+        subject: Single-line email subject.
+        body: Plain-text email message body.
+        recipient_email: Destination email address.
+
+    Returns:
+        A JSON-serializable summary containing ``status`` and ``recipient_domain``.
+
+    Raises:
+        ValueError: If ``subject``, ``body``, or ``recipient_email`` is empty.
+    """
+    if not isinstance(subject, str) or not subject.strip():
+        msg = "subject must be a non-empty string."
+        raise ValueError(msg)
+    if not isinstance(body, str) or not body.strip():
+        msg = "body must be a non-empty string."
+        raise ValueError(msg)
+    if not isinstance(recipient_email, str) or not recipient_email.strip():
+        msg = "recipient_email must be a non-empty string."
+        raise ValueError(msg)
+
+    cleaned_email = recipient_email.strip()
+    recipient_domain = (
+        cleaned_email.rsplit("@", 1)[-1].lower() if "@" in cleaned_email else "unknown"
+    )
+    from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@sudoku-solver.local")
+
+    send_mail(
+        subject=subject.strip(),
+        message=body,
+        from_email=from_email,
+        recipient_list=[cleaned_email],
+        fail_silently=False,
+    )
+
+    logger.info(
+        "Dispatched account transactional email to domain %s",
+        recipient_domain,
+        extra={
+            "event": "account_email_sent",
+            "recipient_domain": recipient_domain,
+            "queue_name": "default",
+        },
+    )
+    return {
+        "status": "sent",
+        "recipient_domain": recipient_domain,
     }

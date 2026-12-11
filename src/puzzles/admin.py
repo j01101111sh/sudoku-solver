@@ -7,11 +7,13 @@ import json
 from django.contrib import admin
 from django.utils.html import format_html
 
-from puzzles.models import DailyChallenge, Puzzle, SolveJob
+from puzzles.models import DailyChallenge, Puzzle, SavedPuzzle, SolveAttempt, SolveJob
 
 __all__ = [
     "DailyChallengeAdmin",
     "PuzzleAdmin",
+    "SavedPuzzleAdmin",
+    "SolveAttemptAdmin",
     "SolveJobAdmin",
 ]
 
@@ -105,3 +107,31 @@ class DailyChallengeAdmin(admin.ModelAdmin):
     list_filter = ("variant", "challenge_date")
     search_fields = ("puzzle__slug", "puzzle__canonical_hash")
     readonly_fields = ("published_at",)
+
+
+@admin.register(SolveAttempt)
+class SolveAttemptAdmin(admin.ModelAdmin):
+    """Admin interface configuration for ``puzzles.SolveAttempt``."""
+
+    list_display = (
+        "puzzle",
+        "user",
+        "daily_challenge",
+        "elapsed_seconds",
+        "hints_used",
+        "mistakes_count",
+        "completed_at",
+    )
+    list_filter = ("completed_at", "puzzle__variant")
+    search_fields = ("puzzle__slug", "user__username", "session_token")
+    readonly_fields = ("completed_at",)
+
+
+@admin.register(SavedPuzzle)
+class SavedPuzzleAdmin(admin.ModelAdmin):
+    """Admin interface configuration for ``puzzles.SavedPuzzle``."""
+
+    list_display = ("user", "puzzle", "title", "created_at")
+    list_filter = ("created_at", "puzzle__variant")
+    search_fields = ("user__username", "puzzle__slug", "title")
+    readonly_fields = ("created_at",)

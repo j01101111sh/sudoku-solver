@@ -16,6 +16,8 @@ from sudoku_engine.validation import assert_valid_puzzle
 __all__ = [
     "DailyChallenge",
     "Puzzle",
+    "SavedPuzzle",
+    "SolveAttempt",
     "SolveJob",
     "generate_unique_job_token",
     "generate_unique_slug",
@@ -346,3 +348,81 @@ class DailyChallenge(models.Model):
     def __str__(self) -> str:
         """Return a concise human-readable representation of this daily challenge."""
         return f"{self.challenge_date} ({self.variant})"
+
+
+class SolveAttempt(models.Model):
+    """Completed play session record for a puzzle or daily challenge."""
+
+    puzzle = models.ForeignKey(
+        Puzzle,
+        on_delete=models.CASCADE,
+        related_name="solve_attempts",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="solve_attempts",
+    )
+    daily_challenge = models.ForeignKey(
+        DailyChallenge,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="attempts",
+    )
+    session_token = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    elapsed_seconds = models.PositiveIntegerField(default=0)
+    hints_used = models.PositiveSmallIntegerField(default=0)
+    mistakes_count = models.PositiveSmallIntegerField(default=0)
+    completed_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        """Database ordering and composite index metadata for ``SolveAttempt``."""
+
+        ordering = ["-completed_at"]
+        indexes = [
+            models.Index(
+                fields=["user", "completed_at"],
+                name="solveattempt_user_completed_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return a concise human-readable representation of this solve attempt."""
+        return f"attempt:{self.puzzle_id} ({self.elapsed_seconds}s)"
+
+
+class SavedPuzzle(models.Model):
+    """User-bookmarked puzzle entry in their personal saved library."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="saved_puzzles",
+    )
+    puzzle = models.ForeignKey(
+        Puzzle,
+        on_delete=models.CASCADE,
+        related_name="saved_by",
+    )
+    title = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        """Database ordering and uniqueness constraint metadata for ``SavedPuzzle``."""
+
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "puzzle"],
+                name="unique_saved_puzzle_per_user",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return a concise human-readable representation of this saved puzzle."""
+        if self.title:
+            return self.title
+        return f"saved:{self.user_id}:{self.puzzle_id}"
