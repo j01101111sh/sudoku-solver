@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frontend & Django static builds
+node_modules/
+staticfiles/
+src/static_build/
+.vite/
+frontend/dist/
+

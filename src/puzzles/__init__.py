@@ -1,0 +1,1 @@
+"""Sudoku puzzles Django application."""

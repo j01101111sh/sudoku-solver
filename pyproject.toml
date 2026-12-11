@@ -1,0 +1,98 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sudoku-solver"
+version = "0.1.0"
+description = "Classic and Killer Sudoku solver engine and Django 6.0 web platform."
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "Django>=6.0,<6.1",
+    "dj-database-url>=2.3",
+    "django-rq>=3.0",
+    "django-tasks-rq>=0.12.0",
+    "gunicorn>=23.0",
+    "psycopg[binary]>=3.2",
+    "redis>=5.2",
+    "rq>=2.5",
+    "whitenoise>=6.8",
+]
+
+[dependency-groups]
+dev = [
+    "django-stubs-ext>=5.2",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "pytest-django>=4.10",
+    "ruff>=0.14",
+    "ty>=0.0.1a1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/sudoku_engine",
+    "src/config",
+    "src/accounts",
+    "src/puzzles",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "D",
+    "T20",
+    "S",
+]
+ignore = [
+    "D203",
+    "D213",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+"src/*/migrations/*.py" = ["D", "E501"]
+
+[tool.ty.environment]
+python-version = "3.14"
+root = ["./src"]
+
+[tool.ty.src]
+include = ["src", "tests"]
+exclude = ["src/*/migrations"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+
+[tool.coverage.run]
+source = ["src"]
+omit = [
+    "src/manage.py",
+    "src/config/asgi.py",
+    "src/config/wsgi.py",
+    "src/*/migrations/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]

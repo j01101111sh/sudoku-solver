@@ -1,0 +1,48 @@
+# Version control & GitHub metadata
+.git/
+.gitignore
+.github/
+
+# Environment & secrets (never bake into images)
+.env
+.env.*
+
+# Python virtual environments, caches & test artifacts
+.venv/
+venv/
+env/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Frontend dependencies & local build outputs (rebuilt cleanly in frontend-builder)
+node_modules/
+**/node_modules/
+frontend/dist/
+src/static_build/
+staticfiles/
+.vite/
+**/.vite/
+
+# Tests, documentation & container manifests
+tests/
+docs/
+Dockerfile
+.dockerignore
+compose*.yaml
+
+# Local databases, logs & editor/OS files
+*.sqlite3
+*.db
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
