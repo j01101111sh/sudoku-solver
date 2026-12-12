@@ -34,6 +34,27 @@
     cursor: pointer;
   }
 
+  .sudoku-cell:focus-visible {
+    z-index: 20;
+    outline: 3px solid rgb(67 56 202);
+    outline-offset: -3px;
+  }
+
+  :where(.dark, .dark *) .sudoku-cell:focus-visible {
+    outline-color: rgb(165 180 252);
+  }
+
+  [data-sudoku-workspace] :is(button, a, input, select, textarea, summary):focus-visible {
+    outline: 2px solid rgb(67 56 202);
+    outline-offset: 2px;
+  }
+
+  :where(.dark, .dark *)
+    [data-sudoku-workspace]
+    :is(button, a, input, select, textarea, summary):focus-visible {
+    outline-color: rgb(165 180 252);
+  }
+
   .box-border-right {
     border-right-width: 2px;
     border-right-color: rgb(30 41 59);
@@ -68,7 +89,7 @@
   }
 
   :where(.dark, .dark *) .cell-user {
-    color: rgb(129 140 248);
+    color: rgb(165 180 252);
   }
 
   .cell-solved {
@@ -196,7 +217,7 @@
   /* OCR Low-Confidence Cell Review Highlight */
   .cell-low-confidence {
     background-color: rgb(254 243 199 / 0.9);
-    outline: 2px solid rgb(217 119 6);
+    outline: 2px solid rgb(180 83 9);
     outline-offset: -2px;
   }
 
@@ -284,7 +305,7 @@
   }
 
   :where(.dark, .dark *) .pencil-corner {
-    color: rgb(148 163 184);
+    color: rgb(203 213 225);
   }
 
   .pencil-center {
@@ -314,10 +335,10 @@
     opacity: 0.45;
   }
 
-  /* Play Mode Mistake Highlighting */
+  /* Play Mode Mistake Highlighting (WCAG 2.2 AA >= 4.5:1 on tint) */
   .cell-mistake {
-    color: rgb(220 38 38);
-    outline: 2px solid rgb(220 38 38);
+    color: rgb(185 28 28);
+    outline: 2px solid rgb(185 28 28);
     outline-offset: -2px;
     background-color: rgb(254 226 226 / 0.85);
   }
@@ -346,8 +367,18 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    [data-victory-modal] {
-      animation: none;
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+
+    [data-victory-modal],
+    .animate-spin {
+      animation: none !important;
     }
   }
 }

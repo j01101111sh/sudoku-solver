@@ -39,6 +39,8 @@ import {
   BOARD_SIZE,
   BOX_SIZE,
   CELL_COUNT,
+  type CellOrigin,
+  type KillerCage,
   type OcrExtractionPayload,
   type PencilMode,
   type PresetCagePayload,
@@ -698,15 +700,98 @@ export function initCombinationCalculator(root: Document = document): () => void
   };
 }
 
+/** Snapshot of cell attributes used to build a screen-reader `aria-label`. */
+export interface CellAriaState {
+  readonly row: number;
+  readonly col: number;
+  readonly value: number;
+  readonly origin: CellOrigin;
+  readonly cornerNotes: ReadonlySet<number>;
+  readonly centerNotes: ReadonlySet<number>;
+  readonly isConflict: boolean;
+  readonly isMistake: boolean;
+  readonly isLowConfidence: boolean;
+  readonly cage: KillerCage | null;
+}
+
+/** Shared empty note set used when building cell ARIA labels. */
+const EMPTY_NOTE_SET: ReadonlySet<number> = new Set<number>();
+
+/**
+ * Builds a concise, descriptive screen-reader `aria-label` for a Sudoku grid cell,
+ * announcing coordinates, value or pencil marks (or `"empty"`), given/conflict/
+ * low-confidence status, and Killer cage membership & target sum.
+ *
+ * @param state - Current cell state snapshot.
+ * @returns Descriptive ARIA label string.
+ */
+export function buildCellAriaLabel(state: CellAriaState): string {
+  const parts: string[] = [
+    `Row ${String(state.row + 1)} Column ${String(state.col + 1)}`,
+  ];
+
+  if (state.value !== 0) {
+    if (state.origin === "given") {
+      parts.push(`given ${String(state.value)}`);
+    } else if (state.origin === "solved") {
+      parts.push(`solved ${String(state.value)}`);
+    } else {
+      parts.push(`value ${String(state.value)}`);
+    }
+  } else {
+    parts.push("empty");
+    if (state.cornerNotes.size > 0) {
+      const sorted = Array.from(state.cornerNotes)
+        .sort((a, b) => a - b)
+        .join(" ");
+      parts.push(`corner pencil marks ${sorted}`);
+    }
+    if (state.centerNotes.size > 0) {
+      const sorted = Array.from(state.centerNotes)
+        .sort((a, b) => a - b)
+        .join(" ");
+      parts.push(`center pencil marks ${sorted}`);
+    }
+  }
+
+  if (state.isConflict) {
+    parts.push("conflict");
+  } else if (state.isMistake) {
+    parts.push("mistake");
+  }
+
+  if (state.isLowConfidence) {
+    parts.push("low confidence");
+  }
+
+  if (state.cage !== null) {
+    const count = state.cage.cells.length;
+    parts.push(
+      `Cage sum ${String(state.cage.targetSum)} with ${String(count)} cell${count === 1 ? "" : "s"}`,
+    );
+  }
+
+  return parts.join(", ");
+}
+
 /**
  * Ensures `[data-sudoku-grid]` contains 81 interactive `<button role="gridcell">`
- * elements with required `data-cell-*` and box-border classes, hydrating server-rendered
- * cells when present or creating them if empty.
+ * elements with required ARIA grid/row/column attributes, `data-cell-*`, and
+ * box-border classes, hydrating server-rendered cells when present or creating them if empty.
  *
  * @param gridEl - Grid container element.
  * @returns Ordered 81-element array of cell button elements.
  */
 function hydrateGridCells(gridEl: HTMLElement): HTMLButtonElement[] {
+  if (!gridEl.hasAttribute("role")) {
+    gridEl.setAttribute("role", "grid");
+  }
+  if (!gridEl.hasAttribute("aria-label")) {
+    gridEl.setAttribute("aria-label", "9 by 9 Sudoku board");
+  }
+  gridEl.setAttribute("aria-rowcount", String(BOARD_SIZE));
+  gridEl.setAttribute("aria-colcount", String(BOARD_SIZE));
+
   const existing = Array.from(
     gridEl.querySelectorAll<HTMLButtonElement>("[data-cell-index]"),
   );
@@ -716,6 +801,10 @@ function hydrateGridCells(gridEl: HTMLElement): HTMLButtonElement[] {
     cells = existing.sort(
       (a, b) => Number(a.getAttribute("data-cell-index")) - Number(b.getAttribute("data-cell-index")),
     );
+    const existingRows = Array.from(gridEl.querySelectorAll<HTMLElement>('[role="row"]'));
+    for (let r = 0; r < existingRows.length; r += 1) {
+      existingRows[r]?.setAttribute("aria-rowindex", String(r + 1));
+    }
   } else {
     const doc = gridEl.ownerDocument;
     cells = [];
@@ -723,6 +812,7 @@ function hydrateGridCells(gridEl: HTMLElement): HTMLButtonElement[] {
     for (let row = 0; row < BOARD_SIZE; row += 1) {
       const rowWrapper = doc.createElement("div");
       rowWrapper.setAttribute("role", "row");
+      rowWrapper.setAttribute("aria-rowindex", String(row + 1));
       rowWrapper.classList.add("contents");
       for (let col = 0; col < BOARD_SIZE; col += 1) {
         const idx = coordToIndex(row, col);
@@ -732,7 +822,9 @@ function hydrateGridCells(gridEl: HTMLElement): HTMLButtonElement[] {
         btn.setAttribute("data-cell-index", String(idx));
         btn.setAttribute("data-cell-row", String(row));
         btn.setAttribute("data-cell-col", String(col));
-        btn.setAttribute("aria-label", `Row ${String(row + 1)}, Column ${String(col + 1)}`);
+        btn.setAttribute("aria-rowindex", String(row + 1));
+        btn.setAttribute("aria-colindex", String(col + 1));
+        btn.setAttribute("aria-label", `Row ${String(row + 1)} Column ${String(col + 1)}, empty`);
         rowWrapper.append(btn);
         cells.push(btn);
       }
@@ -747,6 +839,9 @@ function hydrateGridCells(gridEl: HTMLElement): HTMLButtonElement[] {
       continue;
     }
     const { row, col } = indexToCoord(idx);
+    cell.setAttribute("role", "gridcell");
+    cell.setAttribute("aria-rowindex", String(row + 1));
+    cell.setAttribute("aria-colindex", String(col + 1));
     cell.classList.add("sudoku-cell");
     if (col === 2 || col === 5) {
       cell.classList.add("box-border-right");
@@ -872,6 +967,25 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   const solveResultPanel = root.getElementById("solve-result-panel");
   const hintResultPanel = root.getElementById("hint-result-panel");
   const combinationDrawer = workspace.querySelector<HTMLElement>("[data-combination-drawer]");
+  const a11yStatusEl =
+    workspace.querySelector<HTMLElement>("[data-a11y-status]") ??
+    root.getElementById("workspace-live-region");
+  const killerStatusEl = workspace.querySelector<HTMLElement>("[data-killer-status]");
+
+  for (const panel of [solveResultPanel, hintResultPanel, ocrResultPanel]) {
+    if (panel !== null && !panel.hasAttribute("aria-live")) {
+      panel.setAttribute("aria-live", "polite");
+    }
+  }
+
+  const announce = (message: string, options?: { readonly killer?: boolean }): void => {
+    if (a11yStatusEl !== null) {
+      a11yStatusEl.textContent = message;
+    }
+    if (options?.killer === true && killerStatusEl !== null) {
+      killerStatusEl.textContent = message;
+    }
+  };
 
   const cleanupDrawer =
     combinationDrawer !== null ? bindCombinationContainer(combinationDrawer, store) : null;
@@ -1119,6 +1233,17 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     store.enterDigit(digit);
 
+    if (wasPencilNone && targetCells.length > 0) {
+      const conflictsAfterEntry = store.getConflictCells();
+      const conflictedTarget = targetCells.find((idx) => conflictsAfterEntry.has(idx));
+      if (conflictedTarget !== undefined) {
+        const coord = indexToCoord(conflictedTarget);
+        announce(
+          `Conflict at Row ${String(coord.row + 1)} Column ${String(coord.col + 1)} with value ${String(digit)}.`,
+        );
+      }
+    }
+
     if (workspaceMode !== "play") {
       return;
     }
@@ -1270,6 +1395,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     const cageBorders = isKiller ? computeCageBorders(store.cages) : null;
     const cageColors = isKiller ? assignCageColorIndices(store.cages, CAGE_PALETTE_SIZE) : null;
     const cellToCageId = new Map<number, number>();
+    const cellToCage = new Map<number, KillerCage>();
     const topLeftSumByCell = new Map<number, number>();
 
     if (isKiller) {
@@ -1278,7 +1404,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
           topLeftSumByCell.set(getCageTopLeftIndex(cage), cage.targetSum);
         }
         for (const cell of cage.cells) {
-          cellToCageId.set(coordToIndex(cell.row, cell.col), cage.id);
+          const flatIdx = coordToIndex(cell.row, cell.col);
+          cellToCageId.set(flatIdx, cage.id);
+          cellToCage.set(flatIdx, cage);
         }
       }
     }
@@ -1329,13 +1457,15 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         (row === activeCoord.row || col === activeCoord.col || cellBox === activeBox);
       const isSameDigit = activeDigit !== 0 && value === activeDigit && !isActive;
       const isDiagonalCell = isDiagonalEnabled && (row === col || row + col === BOARD_SIZE - 1);
+      const isLowConfidence = lowConfidenceCells.has(idx);
+      const isConflict = conflicts.has(idx);
 
       cellEl.classList.toggle("cell-diagonal", isDiagonalCell);
       cellEl.classList.toggle("cell-selected", isSelected);
       cellEl.classList.toggle("cell-active", isActive);
       cellEl.classList.toggle("cell-peer", isPeer);
       cellEl.classList.toggle("cell-same-digit", isSameDigit);
-      cellEl.classList.toggle("cell-low-confidence", lowConfidenceCells.has(idx));
+      cellEl.classList.toggle("cell-low-confidence", isLowConfidence);
       const isMistake =
         workspaceMode === "play" &&
         mistakeMode !== "off" &&
@@ -1344,14 +1474,14 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         value !== 0 &&
         isEntryMistake(idx, value, store.values, store.cages, activeSolution81, mistakeMode);
 
-      cellEl.classList.toggle("cell-conflict", conflicts.has(idx));
+      const isSolvedDisplay =
+        origin === "solved" || (walkthroughSnapshot !== null && value !== 0 && origin === "empty");
+
+      cellEl.classList.toggle("cell-conflict", isConflict);
       cellEl.classList.toggle("cell-mistake", isMistake);
       cellEl.classList.toggle("cell-given", origin === "given");
       cellEl.classList.toggle("cell-user", origin === "user");
-      cellEl.classList.toggle(
-        "cell-solved",
-        origin === "solved" || (walkthroughSnapshot !== null && value !== 0 && origin === "empty"),
-      );
+      cellEl.classList.toggle("cell-solved", isSolvedDisplay);
       cellEl.classList.toggle("cell-step-cause", causeCells.has(idx));
       cellEl.classList.toggle("cell-step-target", targetCells.has(idx));
       cellEl.classList.toggle("cell-step-eliminated", eliminatedCells.has(idx));
@@ -1369,6 +1499,26 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       }
 
       cellEl.setAttribute("aria-selected", isSelected ? "true" : "false");
+      if (isConflict || isMistake) {
+        cellEl.setAttribute("aria-invalid", "true");
+      } else {
+        cellEl.removeAttribute("aria-invalid");
+      }
+      cellEl.setAttribute(
+        "aria-label",
+        buildCellAriaLabel({
+          row,
+          col,
+          value,
+          origin: isSolvedDisplay ? "solved" : origin,
+          cornerNotes: store.cornerNotes[idx] ?? EMPTY_NOTE_SET,
+          centerNotes: store.centerNotes[idx] ?? EMPTY_NOTE_SET,
+          isConflict,
+          isMistake,
+          isLowConfidence,
+          cage: isKiller ? (cellToCage.get(idx) ?? null) : null,
+        }),
+      );
       cellEl.tabIndex = isActive ? 0 : -1;
 
       const children: Node[] = [];
@@ -1402,6 +1552,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         const badge = root.createElement("span");
         badge.classList.add("cage-sum-badge");
         badge.setAttribute("data-cage-sum-badge", String(cageSum));
+        badge.setAttribute("aria-hidden", "true");
         badge.textContent = String(cageSum);
         children.push(badge);
       }
@@ -1502,10 +1653,14 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     const pendingEl = solveResultPanel.querySelector<HTMLElement>("[data-job-pending]");
     if (pendingEl !== null) {
+      const pendingStatus = pendingEl.getAttribute("data-job-status")?.trim() ?? "pending";
+      announce(`Solving puzzle in background (${pendingStatus}).`);
       const pollUrl = pendingEl.getAttribute("data-poll-url")?.trim() ?? "";
       if (pollUrl.length === 0 || attempt >= MAX_POLL_ATTEMPTS) {
         if (attempt >= MAX_POLL_ATTEMPTS) {
-          showToast("Solving is still running in the background. Please try again shortly.", "info", root);
+          const timeoutMsg = "Solving is still running in the background. Please try again shortly.";
+          announce(timeoutMsg);
+          showToast(timeoutMsg, "info", root);
         }
         return;
       }
@@ -1534,7 +1689,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
             if (isDisposed || (error instanceof Error && error.name === "AbortError")) {
               return;
             }
-            showToast("Failed to check background solve status.", "error", root);
+            const errMsg = "Failed to check background solve status.";
+            announce(errMsg);
+            showToast(errMsg, "error", root);
           } finally {
             if (pollAbortController === controller) {
               pollAbortController = null;
@@ -1553,6 +1710,16 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     const payload = readJsonScript<SolvePayloadJson>(solveResultPanel, "solve-payload-data");
     if (payload === null) {
       return;
+    }
+
+    if (payload.solution_status === "solved_unique") {
+      announce("Unique solution verified and applied to the board.");
+    } else if (payload.solution_status === "solved_multiple") {
+      announce("Multiple valid solutions found. Showing the first solution.");
+    } else if (payload.solution_status === "unsolvable") {
+      announce("No valid solution exists for the current puzzle.");
+    } else if (typeof payload.error_message === "string" && payload.error_message.length > 0) {
+      announce(payload.error_message);
     }
 
     const primarySolution = typeof payload.solution === "string" ? payload.solution : null;
@@ -1607,6 +1774,14 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     const step = readJsonScript<SolveStepPayload>(hintResultPanel, "hint-step-data");
     activeHintStep = step;
+    if (step !== null) {
+      announce(`Hint ready: ${step.explanation}`);
+    } else {
+      const hintText = hintResultPanel.textContent?.trim() ?? "";
+      if (hintText.length > 0) {
+        announce(hintText);
+      }
+    }
     render();
 
     const applyBtn = hintResultPanel.querySelector<HTMLButtonElement>("[data-apply-hint-btn]");
@@ -1627,6 +1802,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         activeHintStep = null;
         applyBtn.disabled = true;
         applyBtn.textContent = "Hint Applied";
+        announce("Hint applied to board.");
         triggerVictoryIfSolved();
         persistPlayProgress();
         render();
@@ -1676,13 +1852,15 @@ export function initSudokuWorkspace(root: Document = document): () => void {
           walkthroughSteps,
           walkthroughIndex,
         );
+        const stepLabel = `Step ${String(walkthroughSnapshot.stepIndex + 1)} / ${String(walkthroughSteps.length)}`;
+        const stepExplanation = walkthroughSnapshot.activeStep?.explanation ?? "Step complete.";
         if (counterEl !== null) {
-          counterEl.textContent = `Step ${String(walkthroughSnapshot.stepIndex + 1)} / ${String(walkthroughSteps.length)}`;
+          counterEl.textContent = stepLabel;
         }
         if (explanationEl !== null) {
-          explanationEl.textContent =
-            walkthroughSnapshot.activeStep?.explanation ?? "Step complete.";
+          explanationEl.textContent = stepExplanation;
         }
+        announce(`${stepLabel}: ${stepExplanation}`);
       }
 
       if (prevBtn !== null) {
@@ -1806,28 +1984,96 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       return;
     }
 
-    if (key === "ArrowUp" || lower === "w") {
+    const moveAndAnnounce = (dRow: number, dCol: number): void => {
       event.preventDefault();
-      store.moveFocus(-1, 0, event.shiftKey);
+      store.moveFocus(dRow, dCol, event.shiftKey);
       cells[store.activeCell]?.focus();
+      if (event.shiftKey) {
+        const coord = indexToCoord(store.activeCell);
+        const count = store.selectedCells.size;
+        announce(
+          `Row ${String(coord.row + 1)} Column ${String(coord.col + 1)} added to selection. ${String(count)} cell${count === 1 ? "" : "s"} selected.`,
+          { killer: store.variant === "killer" },
+        );
+      }
+    };
+
+    if (key === "ArrowUp" || lower === "w") {
+      moveAndAnnounce(-1, 0);
       return;
     }
     if (key === "ArrowDown" || lower === "s") {
-      event.preventDefault();
-      store.moveFocus(1, 0, event.shiftKey);
-      cells[store.activeCell]?.focus();
+      moveAndAnnounce(1, 0);
       return;
     }
     if (key === "ArrowLeft" || lower === "a") {
-      event.preventDefault();
-      store.moveFocus(0, -1, event.shiftKey);
-      cells[store.activeCell]?.focus();
+      moveAndAnnounce(0, -1);
       return;
     }
     if (key === "ArrowRight" || lower === "d") {
+      moveAndAnnounce(0, 1);
+      return;
+    }
+
+    const isGridOrWorkspaceTarget =
+      event.target === workspace ||
+      (event.target instanceof Element && gridEl.contains(event.target));
+
+    if ((key === " " || event.code === "Space") && isGridOrWorkspaceTarget) {
       event.preventDefault();
-      store.moveFocus(0, 1, event.shiftKey);
+      const activeIdx = store.activeCell;
+      const coord = indexToCoord(activeIdx);
+      const currentSelection = store.selectedCells;
+      if (currentSelection.size > 1 && currentSelection.has(activeIdx)) {
+        currentSelection.delete(activeIdx);
+        store.selectRange(currentSelection);
+        cells[store.activeCell]?.focus();
+        const remaining = store.selectedCells.size;
+        announce(
+          `Removed Row ${String(coord.row + 1)} Column ${String(coord.col + 1)} from selection. ${String(remaining)} cell${remaining === 1 ? "" : "s"} selected.`,
+          { killer: store.variant === "killer" },
+        );
+      } else {
+        store.selectCell(activeIdx, true);
+        const count = store.selectedCells.size;
+        announce(
+          `Row ${String(coord.row + 1)} Column ${String(coord.col + 1)} anchored in selection. ${String(count)} cell${count === 1 ? "" : "s"} selected.`,
+          { killer: store.variant === "killer" },
+        );
+      }
+      return;
+    }
+
+    if (lower === "c" && store.variant === "killer" && store.selectedCells.size >= 1) {
+      event.preventDefault();
+      if (cageSumInput !== null) {
+        cageSumInput.focus();
+        cageSumInput.select();
+      }
+      const count = store.selectedCells.size;
+      announce(
+        `Selected ${String(count)} cell${count === 1 ? "" : "s"} for Killer cage. Enter target sum and press Enter to create cage.`,
+        { killer: true },
+      );
+      return;
+    }
+
+    if (key === "Escape") {
+      if (importModal !== null && !importModal.classList.contains("hidden")) {
+        event.preventDefault();
+        importModal.classList.add("hidden");
+        openImportBtn?.focus();
+        return;
+      }
+      if (victoryModal !== null && !victoryModal.classList.contains("hidden")) {
+        event.preventDefault();
+        victoryModal.classList.add("hidden");
+        return;
+      }
+      event.preventDefault();
+      store.selectCell(store.activeCell, false);
       cells[store.activeCell]?.focus();
+      announce("Selection cleared.", { killer: store.variant === "killer" });
       return;
     }
 
@@ -1891,44 +2137,77 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     }
   };
 
-  const handleCreateCage = (): void => {
+  const createCageFromInput = (): boolean => {
     const rawSum = cageSumInput?.value.trim() ?? "";
     const targetSum = Number(rawSum);
     if (rawSum.length === 0 || !Number.isInteger(targetSum)) {
-      showToast("Enter a valid integer target sum for the cage.", "error", root);
-      return;
+      const errMsg = "Enter a valid integer target sum for the cage.";
+      announce(errMsg, { killer: true });
+      showToast(errMsg, "error", root);
+      return false;
     }
     const result = store.createCageFromSelection(targetSum);
     if (!result.ok) {
+      announce(result.error, { killer: true });
       showToast(result.error, "error", root);
-      return;
+      return false;
     }
     if (cageSumInput !== null) {
       cageSumInput.value = "";
     }
-    showToast(`Created ${String(result.cage.cells.length)}-cell cage (sum ${String(targetSum)}).`, "success", root);
+    const successMsg = `Created ${String(result.cage.cells.length)}-cell cage (sum ${String(targetSum)}).`;
+    announce(successMsg, { killer: true });
+    showToast(successMsg, "success", root);
+    return true;
+  };
+
+  const handleCreateCage = (): void => {
+    createCageFromInput();
+  };
+
+  const handleCageSumKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (createCageFromInput()) {
+        cells[store.activeCell]?.focus();
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (cageSumInput !== null) {
+        cageSumInput.value = "";
+      }
+      store.selectCell(store.activeCell, false);
+      cells[store.activeCell]?.focus();
+      announce("Cage creation cancelled. Selection cleared.", { killer: true });
+    }
   };
 
   const handleDeleteCage = (): void => {
     const deleted = store.deleteCageAt(store.activeCell);
     if (!deleted) {
-      showToast("No Killer cage found at the selected cell.", "info", root);
+      const msg = "No Killer cage found at the selected cell.";
+      announce(msg, { killer: true });
+      showToast(msg, "info", root);
+      return;
     }
+    announce("Deleted Killer cage.", { killer: true });
   };
 
   const handleAutofillCages = (): void => {
     const count = store.autoFillRemainingSingleCages();
-    showToast(
+    const msg =
       count > 0
         ? `Added ${String(count)} single-cell cage${count === 1 ? "" : "s"}.`
-        : "All 81 cells are already assigned to cages.",
-      "info",
-      root,
-    );
+        : "All 81 cells are already assigned to cages.";
+    announce(msg, { killer: true });
+    showToast(msg, "info", root);
   };
 
   const handleClearCages = (): void => {
     store.clearCages();
+    announce("Cleared all Killer cages.", { killer: true });
   };
 
   const handleDigitKeyClick = (event: Event): void => {
@@ -2387,14 +2666,14 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     const pendingEl = ocrResultPanel.querySelector<HTMLElement>("[data-ocr-pending]");
     if (pendingEl !== null) {
+      announce("Scanning image in background.");
       const pollUrl = pendingEl.getAttribute("data-ocr-poll-url")?.trim() ?? "";
       if (pollUrl.length === 0 || attempt >= MAX_POLL_ATTEMPTS) {
         if (attempt >= MAX_POLL_ATTEMPTS) {
-          showToast(
-            "OCR extraction is still running in the background. Please try again shortly.",
-            "info",
-            root,
-          );
+          const timeoutMsg =
+            "OCR extraction is still running in the background. Please try again shortly.";
+          announce(timeoutMsg);
+          showToast(timeoutMsg, "info", root);
         }
         return;
       }
@@ -2423,7 +2702,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
             if (isDisposed || (error instanceof Error && error.name === "AbortError")) {
               return;
             }
-            showToast("Failed to check OCR extraction status.", "error", root);
+            const errMsg = "Failed to check OCR extraction status.";
+            announce(errMsg);
+            showToast(errMsg, "error", root);
           } finally {
             if (ocrPollAbortController === controller) {
               ocrPollAbortController = null;
@@ -2454,21 +2735,19 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         : [];
       store.loadOcrResult(payload.grid, lowConf);
       const reviewCount = store.getLowConfidenceCells().size;
-      showToast(
+      const msg =
         reviewCount > 0
           ? `OCR extracted grid. Review ${String(reviewCount)} highlighted cell${reviewCount === 1 ? "" : "s"} before solving.`
-          : "OCR extracted grid into the board.",
-        reviewCount > 0 ? "info" : "success",
-        root,
-      );
+          : "OCR extracted grid into the board.";
+      announce(msg);
+      showToast(msg, reviewCount > 0 ? "info" : "success", root);
     } else if (payload.status === "failed") {
-      showToast(
+      const errMsg =
         payload.error_message !== undefined && payload.error_message.length > 0
           ? payload.error_message
-          : "OCR extraction failed.",
-        "error",
-        root,
-      );
+          : "OCR extraction failed.";
+      announce(errMsg);
+      showToast(errMsg, "error", root);
     }
   };
 
@@ -2480,7 +2759,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     const selectedFile = ocrFileInput?.files?.[0] ?? null;
     if (selectedFile === null) {
-      showToast("Please select a Sudoku photo or screenshot to upload.", "error", root);
+      const msg = "Please select a Sudoku photo or screenshot to upload.";
+      announce(msg);
+      showToast(msg, "error", root);
       return;
     }
 
@@ -2520,6 +2801,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
           error instanceof PartialRequestError
             ? `OCR upload failed (${String(error.status)}).`
             : "Network error while uploading image for OCR.";
+        announce(message);
         showToast(message, "error", root);
       } finally {
         if (!isDisposed && ocrUploadBtn !== null) {
@@ -2538,6 +2820,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   root.addEventListener("pointercancel", handlePointerEnd);
   root.addEventListener("visibilitychange", handleVisibilityChange);
   workspace.addEventListener("keydown", handleKeyDown);
+  cageSumInput?.addEventListener("keydown", handleCageSumKeyDown);
 
   for (const btn of variantButtons) {
     btn.addEventListener("click", handleVariantClick);
@@ -2622,6 +2905,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     root.removeEventListener("pointercancel", handlePointerEnd);
     root.removeEventListener("visibilitychange", handleVisibilityChange);
     workspace.removeEventListener("keydown", handleKeyDown);
+    cageSumInput?.removeEventListener("keydown", handleCageSumKeyDown);
 
     for (const btn of variantButtons) {
       btn.removeEventListener("click", handleVariantClick);
