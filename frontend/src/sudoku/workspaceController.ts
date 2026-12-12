@@ -39,11 +39,13 @@ import {
   BOARD_SIZE,
   BOX_SIZE,
   CELL_COUNT,
+  type OcrExtractionPayload,
   type PencilMode,
   type PresetCagePayload,
   type PresetPuzzle,
   type PuzzleVariant,
   type SolveStepPayload,
+  type VariantModifier,
 } from "./types";
 import { reconstructWalkthroughStep, type WalkthroughSnapshot } from "./walkthroughState";
 
@@ -71,6 +73,7 @@ interface InitialPuzzlePayload {
   readonly difficulty?: string;
   readonly grid: string;
   readonly cages?: readonly PresetCagePayload[];
+  readonly modifiers?: readonly VariantModifier[];
   readonly solution?: string | null;
   readonly daily_challenge_id?: number | null;
   readonly print_url?: string | null;
@@ -82,6 +85,7 @@ interface ImportResponseJson {
   readonly variant?: PuzzleVariant;
   readonly grid?: string;
   readonly cages?: readonly PresetCagePayload[];
+  readonly modifiers?: readonly VariantModifier[];
   readonly error?: string;
   readonly details?: readonly string[];
 }
@@ -184,6 +188,16 @@ function setStorePencilMode(store: BoardStore, target: PencilMode): void {
  */
 function isMistakeModeValue(value: string): value is MistakeMode {
   return value === "off" || value === "conflicts" || value === "solution";
+}
+
+/**
+ * Type guard checking whether a string is a supported {@link VariantModifier}.
+ *
+ * @param value - Candidate variant modifier string.
+ * @returns `true` if `value` is `"diagonal"`, `"anti_knight"`, or `"anti_king"`.
+ */
+function isVariantModifier(value: string): value is VariantModifier {
+  return value === "diagonal" || value === "anti_knight" || value === "anti_king";
 }
 
 /**
@@ -777,6 +791,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   const solveUrl = workspace.getAttribute("data-solve-url") ?? "/solve/";
   const hintUrl = workspace.getAttribute("data-hint-url") ?? "/hints/";
   const importUrl = workspace.getAttribute("data-import-url") ?? "/import/";
+  const ocrUploadUrl = workspace.getAttribute("data-ocr-upload-url") ?? "/import/ocr/";
   const shareUrl = workspace.getAttribute("data-share-url") ?? "/share/";
   const newGameUrl = workspace.getAttribute("data-new-game-url") ?? "/play/new/";
   const dailySubmitUrl = workspace.getAttribute("data-daily-submit-url") ?? "/daily/submit/";
@@ -784,6 +799,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   const presets = readJsonScript<PresetPuzzle[]>(root, "puzzle-presets-data") ?? [];
   const variantButtons = Array.from(
     workspace.querySelectorAll<HTMLButtonElement>("[data-variant-btn]"),
+  );
+  const modifierCheckboxes = Array.from(
+    workspace.querySelectorAll<HTMLInputElement>("[data-modifier-toggle]"),
   );
   const modeButtons = Array.from(workspace.querySelectorAll<HTMLButtonElement>("[data-mode-btn]"));
   const playControls = workspace.querySelector<HTMLElement>("[data-play-controls]");
@@ -809,6 +827,15 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   const importSubmitBtn = workspace.querySelector<HTMLButtonElement>("[data-import-submit-btn]");
   const importErrorEl = workspace.querySelector<HTMLElement>("[data-import-error]");
   const closeImportBtn = workspace.querySelector<HTMLButtonElement>("[data-close-import-btn]");
+
+  const ocrUploadForm = workspace.querySelector<HTMLFormElement>("[data-ocr-upload-form]");
+  const ocrFileInput =
+    ocrUploadForm?.querySelector<HTMLInputElement>("[data-ocr-file-input]") ??
+    workspace.querySelector<HTMLInputElement>("[data-ocr-file-input]");
+  const ocrUploadBtn =
+    ocrUploadForm?.querySelector<HTMLButtonElement>("[data-ocr-upload-btn]") ??
+    workspace.querySelector<HTMLButtonElement>("[data-ocr-upload-btn]");
+  const ocrResultPanel = root.getElementById("ocr-result-panel");
 
   const exportStringBtn = workspace.querySelector<HTMLButtonElement>("[data-export-string-btn]");
   const exportJsonBtn = workspace.querySelector<HTMLButtonElement>("[data-export-json-btn]");
@@ -860,6 +887,8 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   let isDisposed = false;
   let pollTimerId: ReturnType<typeof setTimeout> | null = null;
   let pollAbortController: AbortController | null = null;
+  let ocrPollTimerId: ReturnType<typeof setTimeout> | null = null;
+  let ocrPollAbortController: AbortController | null = null;
 
   // Epic 5 Play Mode & session state
   const rawInitialMode = workspace.getAttribute("data-initial-mode");
@@ -1139,14 +1168,16 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     payload: InitialPuzzlePayload,
     options?: { readonly restoreSaved?: boolean },
   ): void => {
-    store.loadPreset({
+    const presetPayload: PresetPuzzle = {
       id: payload.slug ?? "puzzle",
       name: payload.slug ?? "Puzzle",
       variant: payload.variant,
       difficulty: payload.difficulty ?? "medium",
       grid: payload.grid,
       cages: payload.cages ?? [],
-    });
+      ...(payload.modifiers !== undefined ? { modifiers: payload.modifiers } : {}),
+    };
+    store.loadPreset(presetPayload);
 
     activeSlug = payload.slug ?? null;
     activeSolution81 = payload.solution ?? null;
@@ -1199,6 +1230,17 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     }
   };
 
+  const cancelActiveOcrPoll = (): void => {
+    if (ocrPollTimerId !== null) {
+      clearTimeout(ocrPollTimerId);
+      ocrPollTimerId = null;
+    }
+    if (ocrPollAbortController !== null) {
+      ocrPollAbortController.abort();
+      ocrPollAbortController = null;
+    }
+  };
+
   const clearStepOverlays = (): void => {
     activeHintStep = null;
     walkthroughInitialGrid = null;
@@ -1218,6 +1260,10 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     const activeDigit = displayValues[store.activeCell] ?? 0;
     const conflicts = walkthroughSnapshot !== null ? new Set<number>() : store.getConflictCells();
     const selected = store.selectedCells;
+    const activeModifiers = store.getModifiers();
+    const isDiagonalEnabled = activeModifiers.has("diagonal");
+    const lowConfidenceCells =
+      walkthroughSnapshot !== null ? new Set<number>() : store.getLowConfidenceCells();
 
     // Killer cage geometry (borders, 4-color tints, top-left badges)
     const isKiller = store.variant === "killer";
@@ -1282,11 +1328,14 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         !isSelected &&
         (row === activeCoord.row || col === activeCoord.col || cellBox === activeBox);
       const isSameDigit = activeDigit !== 0 && value === activeDigit && !isActive;
+      const isDiagonalCell = isDiagonalEnabled && (row === col || row + col === BOARD_SIZE - 1);
 
+      cellEl.classList.toggle("cell-diagonal", isDiagonalCell);
       cellEl.classList.toggle("cell-selected", isSelected);
       cellEl.classList.toggle("cell-active", isActive);
       cellEl.classList.toggle("cell-peer", isPeer);
       cellEl.classList.toggle("cell-same-digit", isSameDigit);
+      cellEl.classList.toggle("cell-low-confidence", lowConfidenceCells.has(idx));
       const isMistake =
         workspaceMode === "play" &&
         mistakeMode !== "off" &&
@@ -1391,13 +1440,20 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       cellEl.replaceChildren(...children);
     }
 
-    // Sync variant buttons and Killer controls visibility
+    // Sync variant buttons, modifier checkboxes, and Killer controls visibility
     for (const btn of variantButtons) {
       const btnVariant = btn.getAttribute("data-variant-btn");
       const active = btnVariant === store.variant;
       btn.setAttribute("aria-pressed", active ? "true" : "false");
       btn.classList.toggle("bg-indigo-600", active);
       btn.classList.toggle("text-white", active);
+    }
+
+    for (const checkbox of modifierCheckboxes) {
+      const rawMod = checkbox.getAttribute("data-modifier-toggle") ?? "";
+      if (isVariantModifier(rawMod)) {
+        checkbox.checked = activeModifiers.has(rawMod);
+      }
     }
 
     if (killerControls !== null) {
@@ -1911,6 +1967,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
   const handleClearBoardClick = (): void => {
     cancelActivePoll();
+    cancelActiveOcrPoll();
     clearStepOverlays();
     store.clearBoard();
     persistPlayProgress();
@@ -2168,11 +2225,13 @@ export function initSudokuWorkspace(root: Document = document): () => void {
           typeof result.data.grid === "string"
         ) {
           cancelActivePoll();
+          cancelActiveOcrPoll();
           clearStepOverlays();
           loadPuzzlePayload({
             variant: result.data.variant,
             grid: result.data.grid,
             cages: result.data.cages ?? [],
+            ...(result.data.modifiers !== undefined ? { modifiers: result.data.modifiers } : {}),
           });
           importModal?.classList.add("hidden");
           if (importErrorEl !== null) {
@@ -2301,6 +2360,176 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     victoryModal?.classList.add("hidden");
   };
 
+  // --- Epic 6 Variant Modifiers & Photo/Screenshot OCR Upload Handlers ---
+
+  const handleModifierChange = (event: Event): void => {
+    const checkbox = event.currentTarget;
+    if (!(checkbox instanceof HTMLInputElement)) {
+      return;
+    }
+    const rawMod = checkbox.getAttribute("data-modifier-toggle") ?? "";
+    if (isVariantModifier(rawMod)) {
+      clearStepOverlays();
+      store.toggleModifier(rawMod, checkbox.checked);
+    }
+  };
+
+  /**
+   * Hydrates a newly swapped `#ocr-result-panel`:
+   * - Polls `[data-ocr-pending][data-ocr-poll-url]` with gentle backoff until completion.
+   * - Reads `#ocr-payload-data` inside `[data-ocr-result]` and hydrates `BoardStore`
+   *   with editable digits and `.cell-low-confidence` highlights when `status === "succeeded"`.
+   */
+  const hydrateOcrResultPanel = (attempt = 0): void => {
+    if (ocrResultPanel === null || isDisposed) {
+      return;
+    }
+
+    const pendingEl = ocrResultPanel.querySelector<HTMLElement>("[data-ocr-pending]");
+    if (pendingEl !== null) {
+      const pollUrl = pendingEl.getAttribute("data-ocr-poll-url")?.trim() ?? "";
+      if (pollUrl.length === 0 || attempt >= MAX_POLL_ATTEMPTS) {
+        if (attempt >= MAX_POLL_ATTEMPTS) {
+          showToast(
+            "OCR extraction is still running in the background. Please try again shortly.",
+            "info",
+            root,
+          );
+        }
+        return;
+      }
+
+      const delay = POLL_BACKOFF_MS[Math.min(attempt, POLL_BACKOFF_MS.length - 1)] ?? 2000;
+      ocrPollTimerId = setTimeout(() => {
+        ocrPollTimerId = null;
+        if (isDisposed) {
+          return;
+        }
+        const controller = new AbortController();
+        ocrPollAbortController = controller;
+
+        void (async (): Promise<void> => {
+          try {
+            const html = await fetchPartial(pollUrl, {
+              method: "GET",
+              signal: controller.signal,
+            });
+            if (isDisposed) {
+              return;
+            }
+            swapPartial(ocrResultPanel, html);
+            hydrateOcrResultPanel(attempt + 1);
+          } catch (error: unknown) {
+            if (isDisposed || (error instanceof Error && error.name === "AbortError")) {
+              return;
+            }
+            showToast("Failed to check OCR extraction status.", "error", root);
+          } finally {
+            if (ocrPollAbortController === controller) {
+              ocrPollAbortController = null;
+            }
+          }
+        })();
+      }, delay);
+      return;
+    }
+
+    const resultEl = ocrResultPanel.querySelector<HTMLElement>("[data-ocr-result]");
+    if (resultEl === null) {
+      return;
+    }
+
+    const payload = readJsonScript<OcrExtractionPayload>(ocrResultPanel, "ocr-payload-data");
+    if (payload === null) {
+      return;
+    }
+
+    if (
+      payload.status === "succeeded" &&
+      typeof payload.grid === "string" &&
+      payload.grid.length === CELL_COUNT
+    ) {
+      const lowConf = Array.isArray(payload.low_confidence_cells)
+        ? payload.low_confidence_cells
+        : [];
+      store.loadOcrResult(payload.grid, lowConf);
+      const reviewCount = store.getLowConfidenceCells().size;
+      showToast(
+        reviewCount > 0
+          ? `OCR extracted grid. Review ${String(reviewCount)} highlighted cell${reviewCount === 1 ? "" : "s"} before solving.`
+          : "OCR extracted grid into the board.",
+        reviewCount > 0 ? "info" : "success",
+        root,
+      );
+    } else if (payload.status === "failed") {
+      showToast(
+        payload.error_message !== undefined && payload.error_message.length > 0
+          ? payload.error_message
+          : "OCR extraction failed.",
+        "error",
+        root,
+      );
+    }
+  };
+
+  const handleOcrUploadSubmit = (event: Event): void => {
+    event.preventDefault();
+    if (ocrUploadForm === null || ocrResultPanel === null) {
+      return;
+    }
+
+    const selectedFile = ocrFileInput?.files?.[0] ?? null;
+    if (selectedFile === null) {
+      showToast("Please select a Sudoku photo or screenshot to upload.", "error", root);
+      return;
+    }
+
+    cancelActiveOcrPoll();
+    clearStepOverlays();
+    if (ocrUploadBtn !== null) {
+      ocrUploadBtn.setAttribute("aria-busy", "true");
+      ocrUploadBtn.disabled = true;
+    }
+
+    const formData = new FormData();
+    const fieldName = ocrFileInput?.getAttribute("name")?.trim();
+    formData.append(
+      fieldName !== undefined && fieldName.length > 0 ? fieldName : "image",
+      selectedFile,
+    );
+
+    void (async (): Promise<void> => {
+      try {
+        const html = await fetchPartial(ocrUploadUrl, {
+          method: "POST",
+          body: formData,
+        });
+        if (isDisposed) {
+          return;
+        }
+        swapPartial(ocrResultPanel, html);
+        hydrateOcrResultPanel(0);
+      } catch (error: unknown) {
+        if (isDisposed) {
+          return;
+        }
+        if (error instanceof PartialRequestError && error.responseText.trim().length > 0) {
+          swapPartial(ocrResultPanel, error.responseText);
+        }
+        const message =
+          error instanceof PartialRequestError
+            ? `OCR upload failed (${String(error.status)}).`
+            : "Network error while uploading image for OCR.";
+        showToast(message, "error", root);
+      } finally {
+        if (!isDisposed && ocrUploadBtn !== null) {
+          ocrUploadBtn.removeAttribute("aria-busy");
+          ocrUploadBtn.disabled = false;
+        }
+      }
+    })();
+  };
+
   // Attach listeners
   gridEl.addEventListener("pointerdown", handleGridPointerDown);
   gridEl.addEventListener("pointermove", handleGridPointerMove);
@@ -2312,6 +2541,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
   for (const btn of variantButtons) {
     btn.addEventListener("click", handleVariantClick);
+  }
+  for (const checkbox of modifierCheckboxes) {
+    checkbox.addEventListener("change", handleModifierChange);
   }
   for (const btn of modeButtons) {
     btn.addEventListener("click", handleModeClick);
@@ -2325,6 +2557,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   openImportBtn?.addEventListener("click", handleOpenImportClick);
   closeImportBtn?.addEventListener("click", handleCloseImportClick);
   importSubmitBtn?.addEventListener("click", handleImportSubmitClick);
+  ocrUploadForm?.addEventListener("submit", handleOcrUploadSubmit);
   exportStringBtn?.addEventListener("click", handleExportStringClick);
   exportJsonBtn?.addEventListener("click", handleExportJsonClick);
   shareBtn?.addEventListener("click", handleShareClick);
@@ -2355,6 +2588,16 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   if (initialPuzzle !== null && typeof initialPuzzle.grid === "string") {
     loadPuzzlePayload(initialPuzzle, { restoreSaved: workspaceMode === "play" });
   } else {
+    const initialCheckedModifiers: VariantModifier[] = [];
+    for (const checkbox of modifierCheckboxes) {
+      const rawMod = checkbox.getAttribute("data-modifier-toggle") ?? "";
+      if (checkbox.checked && isVariantModifier(rawMod)) {
+        initialCheckedModifiers.push(rawMod);
+      }
+    }
+    if (initialCheckedModifiers.length > 0) {
+      store.setModifiers(initialCheckedModifiers);
+    }
     syncPlayControlsUi();
   }
 
@@ -2367,6 +2610,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   return (): void => {
     isDisposed = true;
     cancelActivePoll();
+    cancelActiveOcrPoll();
     stopPlayTimer();
     unsubscribeStore();
     cleanupDrawer?.();
@@ -2382,6 +2626,9 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     for (const btn of variantButtons) {
       btn.removeEventListener("click", handleVariantClick);
     }
+    for (const checkbox of modifierCheckboxes) {
+      checkbox.removeEventListener("change", handleModifierChange);
+    }
     for (const btn of modeButtons) {
       btn.removeEventListener("click", handleModeClick);
     }
@@ -2394,6 +2641,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     openImportBtn?.removeEventListener("click", handleOpenImportClick);
     closeImportBtn?.removeEventListener("click", handleCloseImportClick);
     importSubmitBtn?.removeEventListener("click", handleImportSubmitClick);
+    ocrUploadForm?.removeEventListener("submit", handleOcrUploadSubmit);
     exportStringBtn?.removeEventListener("click", handleExportStringClick);
     exportJsonBtn?.removeEventListener("click", handleExportJsonClick);
     shareBtn?.removeEventListener("click", handleShareClick);

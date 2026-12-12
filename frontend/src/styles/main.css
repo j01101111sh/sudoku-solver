@@ -121,6 +121,15 @@
     background-color: rgb(76 29 149 / 0.34);
   }
 
+  /* Diagonal Sudoku (Sudoku-X) Main & Anti-Diagonal Shading */
+  .cell-diagonal {
+    background-color: rgb(224 231 255 / 0.45);
+  }
+
+  :where(.dark, .dark *) .cell-diagonal {
+    background-color: rgb(49 46 129 / 0.28);
+  }
+
   /* Selection, Peer, Same-Digit, Conflict, and Walkthrough States */
   .cell-peer {
     background-color: rgb(241 245 249 / 0.85);
@@ -182,6 +191,18 @@
 
   :where(.dark, .dark *) .cell-step-eliminated {
     outline-color: rgb(251 113 133);
+  }
+
+  /* OCR Low-Confidence Cell Review Highlight */
+  .cell-low-confidence {
+    background-color: rgb(254 243 199 / 0.9);
+    outline: 2px solid rgb(217 119 6);
+    outline-offset: -2px;
+  }
+
+  :where(.dark, .dark *) .cell-low-confidence {
+    background-color: rgb(146 64 14 / 0.5);
+    outline-color: rgb(251 191 36);
   }
 
   .cell-conflict {
@@ -398,7 +419,8 @@
   .cell-peer,
   .cell-same-digit,
   .cell-conflict,
-  .cell-mistake {
+  .cell-mistake,
+  .cell-low-confidence {
     background: #ffffff !important;
     outline: none !important;
   }

@@ -21,6 +21,9 @@ export const FULL_BOARD_SUM = 405;
 /** Supported Sudoku rule variants. */
 export type PuzzleVariant = "classic" | "killer";
 
+/** Supported Sudoku variant rule modifiers (composable with Classic and Killer). */
+export type VariantModifier = "diagonal" | "anti_knight" | "anti_king";
+
 /** Active pencil-mark entry mode for empty cells. */
 export type PencilMode = "none" | "corner" | "center";
 
@@ -93,6 +96,22 @@ export interface PresetPuzzle {
   readonly grid: string;
   /** Killer cage definitions (empty array for Classic presets). */
   readonly cages: readonly PresetCagePayload[];
+  /** Optional variant rule modifiers (for example, `["diagonal", "anti_knight"]`). */
+  readonly modifiers?: readonly VariantModifier[];
+}
+
+/** OCR extraction result payload embedded in `#ocr-payload-data` inside `#ocr_result`. */
+export interface OcrExtractionPayload {
+  /** 81-character extracted grid string using `'0'` or `'.'` for empty cells. */
+  readonly grid: string;
+  /** Per-cell OCR confidence scores in `0..1` (length 81). */
+  readonly confidences: readonly number[];
+  /** Flat cell indices (`0..80`) flagged as low-confidence requiring human review. */
+  readonly low_confidence_cells: readonly number[];
+  /** OCR job status (for example, `"succeeded"` or `"failed"`). */
+  readonly status: string;
+  /** Optional error message when extraction failed. */
+  readonly error_message?: string;
 }
 
 /** Single deduced digit placement within a serialized solve step. */

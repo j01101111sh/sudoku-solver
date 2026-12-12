@@ -26,6 +26,7 @@ import {
   type PencilMode,
   type PresetPuzzle,
   type PuzzleVariant,
+  type VariantModifier,
 } from "./types";
 
 /** Maximum number of undo history snapshots retained in memory. */
@@ -37,6 +38,30 @@ const ORTHOGONAL_DELTAS: readonly (readonly [number, number])[] = [
   [0, 1],
   [1, 0],
   [0, -1],
+];
+
+/** Chess knight-move offsets used for Anti-Knight Sudoku conflict checks. */
+const KNIGHT_DELTAS: readonly (readonly [number, number])[] = [
+  [-2, -1],
+  [-2, 1],
+  [-1, -2],
+  [-1, 2],
+  [1, -2],
+  [1, 2],
+  [2, -1],
+  [2, 1],
+];
+
+/** Chess king-move (8-adjacent) offsets used for Anti-King Sudoku conflict checks. */
+const KING_DELTAS: readonly (readonly [number, number])[] = [
+  [-1, -1],
+  [-1, 0],
+  [-1, 1],
+  [0, -1],
+  [0, 1],
+  [1, -1],
+  [1, 0],
+  [1, 1],
 ];
 
 /** Result returned by {@link BoardStore.createCageFromSelection}. */
@@ -51,6 +76,8 @@ interface BoardHistorySnapshot {
   readonly cornerNotes: readonly ReadonlySet<number>[];
   readonly centerNotes: readonly ReadonlySet<number>[];
   readonly variant: PuzzleVariant;
+  readonly modifiers: readonly VariantModifier[];
+  readonly lowConfidenceCells: readonly number[];
   readonly cages: readonly KillerCage[];
   readonly nextCageId: number;
 }
@@ -205,6 +232,8 @@ export class BoardStore {
   private _cornerNotes: Set<number>[];
   private _centerNotes: Set<number>[];
   private _variant: PuzzleVariant;
+  private _modifiers: Set<VariantModifier>;
+  private _lowConfidenceCells: Set<number>;
   private _cages: KillerCage[];
   private _selectedCells: Set<number>;
   private _activeCell: number;
@@ -223,6 +252,8 @@ export class BoardStore {
     this._cornerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
     this._centerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
     this._variant = "classic";
+    this._modifiers = new Set<VariantModifier>();
+    this._lowConfidenceCells = new Set<number>();
     this._cages = [];
     this._selectedCells = new Set<number>([0]);
     this._activeCell = 0;
@@ -404,6 +435,7 @@ export class BoardStore {
         if (
           this._values[idx] !== digit ||
           this._origins[idx] !== "user" ||
+          this._lowConfidenceCells.has(idx) ||
           (corner !== undefined && corner.size > 0) ||
           (center !== undefined && center.size > 0)
         ) {
@@ -419,6 +451,7 @@ export class BoardStore {
       for (const idx of editableIndices) {
         this._values[idx] = digit;
         this._origins[idx] = "user";
+        this._lowConfidenceCells.delete(idx);
         this._cornerNotes[idx]?.clear();
         this._centerNotes[idx]?.clear();
       }
@@ -467,6 +500,7 @@ export class BoardStore {
       if (
         (this._values[idx] ?? 0) !== 0 ||
         this._origins[idx] !== "empty" ||
+        this._lowConfidenceCells.has(idx) ||
         (corner !== undefined && corner.size > 0) ||
         (center !== undefined && center.size > 0)
       ) {
@@ -482,6 +516,7 @@ export class BoardStore {
     for (const idx of editableIndices) {
       this._values[idx] = 0;
       this._origins[idx] = "empty";
+      this._lowConfidenceCells.delete(idx);
       this._cornerNotes[idx]?.clear();
       this._centerNotes[idx]?.clear();
     }
@@ -527,6 +562,98 @@ export class BoardStore {
   }
 
   /**
+   * Enables, disables, or flips a composable {@link VariantModifier}
+   * (`"diagonal"`, `"anti_knight"`, or `"anti_king"`).
+   *
+   * @param mod - Variant modifier to toggle.
+   * @param enabled - Optional explicit enabled state; omits to flip the current state.
+   * @returns The resulting enabled state for `mod`.
+   */
+  public toggleModifier(mod: VariantModifier, enabled?: boolean): boolean {
+    const currentlyEnabled = this._modifiers.has(mod);
+    const nextEnabled = enabled ?? !currentlyEnabled;
+    if (nextEnabled === currentlyEnabled) {
+      return currentlyEnabled;
+    }
+    this.pushUndoSnapshot();
+    if (nextEnabled) {
+      this._modifiers.add(mod);
+    } else {
+      this._modifiers.delete(mod);
+    }
+    this.notify();
+    return nextEnabled;
+  }
+
+  /**
+   * Replaces the active set of {@link VariantModifier} flags.
+   *
+   * @param mods - Iterable of modifiers to activate.
+   */
+  public setModifiers(mods: Iterable<VariantModifier>): void {
+    const next = new Set<VariantModifier>(mods);
+    if (
+      next.size === this._modifiers.size &&
+      Array.from(next).every((mod) => this._modifiers.has(mod))
+    ) {
+      return;
+    }
+    this.pushUndoSnapshot();
+    this._modifiers = next;
+    this.notify();
+  }
+
+  /**
+   * Returns a read-only copy of the currently active {@link VariantModifier} flags.
+   *
+   * @returns Read-only set of active modifiers.
+   */
+  public getModifiers(): ReadonlySet<VariantModifier> {
+    return new Set<VariantModifier>(this._modifiers);
+  }
+
+  /**
+   * Loads an OCR-extracted 81-character grid into the board as editable `"user"`
+   * entries so the user can review and correct low-confidence digits before solving.
+   *
+   * @param grid81 - 81-character extracted grid string (`0`-`9` or `.`).
+   * @param lowConfidenceCells - Flat cell indices (`0..80`) flagged for human review.
+   * @throws {RangeError} When `grid81` is malformed.
+   */
+  public loadOcrResult(grid81: string, lowConfidenceCells: readonly number[]): void {
+    const parsedValues = parseGridString(grid81);
+    const parsedOrigins: CellOrigin[] = parsedValues.map((digit) =>
+      digit === 0 ? "empty" : "user",
+    );
+    const flagged = new Set<number>();
+    for (const idx of lowConfidenceCells) {
+      if (isValidCellIndex(idx)) {
+        flagged.add(idx);
+      }
+    }
+
+    this.pushUndoSnapshot();
+    this._values = parsedValues;
+    this._origins = parsedOrigins;
+    this._cornerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
+    this._centerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
+    this._lowConfidenceCells = flagged;
+    this._selectedCells = new Set<number>([0]);
+    this._activeCell = 0;
+    this.notify();
+  }
+
+  /**
+   * Returns a read-only set of flat cell indices (`0..80`) currently flagged as
+   * low-confidence from OCR extraction and awaiting user review.
+   *
+   * @returns Read-only set of low-confidence cell indices.
+   */
+  public getLowConfidenceCells(): ReadonlySet<number> {
+    return new Set<number>(this._lowConfidenceCells);
+  }
+
+  /**
    * Loads a curated Classic or Killer {@link PresetPuzzle} into the board.
    *
    * Non-zero preset digits are locked with origin `"given"`.
@@ -561,6 +688,8 @@ export class BoardStore {
     this._cornerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
     this._centerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
     this._variant = preset.variant;
+    this._modifiers = new Set<VariantModifier>(preset.modifiers ?? []);
+    this._lowConfidenceCells = new Set<number>();
     this._cages = parsedCages;
     this._nextCageId = parsedCages.length + 1;
     this._selectedCells = new Set<number>([0]);
@@ -599,12 +728,13 @@ export class BoardStore {
       }
     }
 
+    this._lowConfidenceCells.clear();
     this.notify();
   }
 
   /**
    * Resets all 81 cells, pencil marks, and Killer cages to an empty board while
-   * preserving the active {@link PuzzleVariant}.
+   * preserving the active {@link PuzzleVariant} and variant modifiers.
    */
   public clearBoard(): void {
     this.pushUndoSnapshot();
@@ -612,6 +742,7 @@ export class BoardStore {
     this._origins = Array.from({ length: CELL_COUNT }, () => "empty");
     this._cornerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
     this._centerNotes = Array.from({ length: CELL_COUNT }, () => new Set<number>());
+    this._lowConfidenceCells = new Set<number>();
     this._cages = [];
     this._nextCageId = 1;
     this._selectedCells = new Set<number>([0]);
@@ -840,6 +971,9 @@ export class BoardStore {
    *
    * Detects:
    * - Duplicate non-zero digits in any row, column, or 3x3 box.
+   * - When `"diagonal"` is active: duplicates on main (`row === col`) and anti (`row + col === 8`) diagonals.
+   * - When `"anti_knight"` is active: duplicates at knight-move offsets `(±1, ±2)` and `(±2, ±1)`.
+   * - When `"anti_king"` is active: duplicates at adjacent 8 neighbors (`max(|dr|, |dc|) === 1`).
    * - In Killer mode (or whenever cages are checked under `"killer"`):
    *   - Duplicate non-zero digits within the same cage.
    *   - Partial or full cage sums exceeding `cage.targetSum`.
@@ -874,6 +1008,30 @@ export class BoardStore {
       }
     };
 
+    // Helper to mark duplicate non-zero digits across relative cell offset pairs.
+    const markOffsetDuplicates = (deltas: readonly (readonly [number, number])[]): void => {
+      for (let idx = 0; idx < CELL_COUNT; idx += 1) {
+        const digit = this._values[idx] ?? 0;
+        if (!isValidDigit(digit)) {
+          continue;
+        }
+        const row = Math.floor(idx / BOARD_SIZE);
+        const col = idx % BOARD_SIZE;
+        for (const [dRow, dCol] of deltas) {
+          const nextRow = row + dRow;
+          const nextCol = col + dCol;
+          if (nextRow < 0 || nextRow >= BOARD_SIZE || nextCol < 0 || nextCol >= BOARD_SIZE) {
+            continue;
+          }
+          const neighbor = nextRow * BOARD_SIZE + nextCol;
+          if ((this._values[neighbor] ?? 0) === digit) {
+            conflicts.add(idx);
+            conflicts.add(neighbor);
+          }
+        }
+      }
+    };
+
     // Rows and columns
     for (let r = 0; r < BOARD_SIZE; r += 1) {
       const rowIndices: number[] = [];
@@ -897,6 +1055,28 @@ export class BoardStore {
         }
         markHouseDuplicates(boxIndices);
       }
+    }
+
+    // Diagonal Sudoku (Sudoku-X): main diagonal (row === col) & anti-diagonal (row + col === 8)
+    if (this._modifiers.has("diagonal")) {
+      const mainDiag: number[] = [];
+      const antiDiag: number[] = [];
+      for (let r = 0; r < BOARD_SIZE; r += 1) {
+        mainDiag.push(r * BOARD_SIZE + r);
+        antiDiag.push(r * BOARD_SIZE + (BOARD_SIZE - 1 - r));
+      }
+      markHouseDuplicates(mainDiag);
+      markHouseDuplicates(antiDiag);
+    }
+
+    // Anti-Knight Sudoku: no identical digits a chess knight's move apart
+    if (this._modifiers.has("anti_knight")) {
+      markOffsetDuplicates(KNIGHT_DELTAS);
+    }
+
+    // Anti-King Sudoku: no identical digits in adjacent 8 neighbors
+    if (this._modifiers.has("anti_king")) {
+      markOffsetDuplicates(KING_DELTAS);
     }
 
     // Killer cage constraints
@@ -980,10 +1160,13 @@ export class BoardStore {
    * Serializes the current board state into the exact JSON payload expected by
    * Django `POST /solve/` and `POST /hints/` (`sudoku_engine.models.SudokuPuzzle.from_dict`).
    *
-   * @returns JSON-compatible payload object `{ variant, grid, cages }`.
+   * Includes `"modifiers"` (sorted) only when at least one {@link VariantModifier} is active,
+   * preserving the exact Epic 4/5 payload shape otherwise.
+   *
+   * @returns JSON-compatible payload object `{ variant, grid, cages, modifiers? }`.
    */
   public toPayload(): Record<string, unknown> {
-    return {
+    const payload: Record<string, unknown> = {
       variant: this._variant,
       grid: this._values.join(""),
       cages:
@@ -994,6 +1177,10 @@ export class BoardStore {
             }))
           : [],
     };
+    if (this._modifiers.size > 0) {
+      payload.modifiers = Array.from(this._modifiers).sort();
+    }
+    return payload;
   }
 
   /** Captures a deep immutable snapshot of the current undoable board state. */
@@ -1004,6 +1191,8 @@ export class BoardStore {
       cornerNotes: cloneNoteSets(this._cornerNotes),
       centerNotes: cloneNoteSets(this._centerNotes),
       variant: this._variant,
+      modifiers: Array.from(this._modifiers).sort(),
+      lowConfidenceCells: Array.from(this._lowConfidenceCells).sort((a, b) => a - b),
       cages: cloneCages(this._cages),
       nextCageId: this._nextCageId,
     };
@@ -1016,6 +1205,8 @@ export class BoardStore {
     this._cornerNotes = cloneNoteSets(snapshot.cornerNotes);
     this._centerNotes = cloneNoteSets(snapshot.centerNotes);
     this._variant = snapshot.variant;
+    this._modifiers = new Set<VariantModifier>(snapshot.modifiers);
+    this._lowConfidenceCells = new Set<number>(snapshot.lowConfidenceCells);
     this._cages = cloneCages(snapshot.cages);
     this._nextCageId = snapshot.nextCageId;
   }
