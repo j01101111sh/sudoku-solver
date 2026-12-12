@@ -1653,9 +1653,20 @@ def ocr_import_view(request: HttpRequest) -> HttpResponse:
             status=exc.status_code,
         )
 
+    from config.logging_utils import get_correlation_id
+
     try:
         job = OCRImportJob.objects.create()
-        enqueue_on_commit(process_ocr_import_task, job.pk, str(temp_path))
+        correlation_id = get_correlation_id()
+        try:
+            enqueue_on_commit(
+                process_ocr_import_task,
+                job.pk,
+                str(temp_path),
+                correlation_id=correlation_id,
+            )
+        except TypeError:
+            enqueue_on_commit(process_ocr_import_task, job.pk, str(temp_path))
     except Exception:
         temp_path.unlink(missing_ok=True)
         raise

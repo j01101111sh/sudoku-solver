@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import datetime
 import logging
 import secrets
@@ -15,6 +16,14 @@ from django.db import transaction
 from django.tasks import task
 from django.utils import timezone
 
+from config.logging_utils import (
+    DEFAULT_CORRELATION_ID,
+    generate_correlation_id,
+    get_correlation_id,
+    reset_correlation_id,
+    sanitize_correlation_id,
+    set_correlation_id,
+)
 from puzzles.models import DailyChallenge, OCRImportJob, Puzzle, SolveJob
 from puzzles.services.ocr_service import extract_sudoku_from_image
 from sudoku_engine.exceptions import SolverTimeoutError
@@ -144,8 +153,33 @@ def enqueue_on_commit(
     transaction.on_commit(_enqueue_after_commit, using=using)
 
 
+def _bind_task_correlation_id(
+    correlation_id: str | None,
+) -> tuple[str, contextvars.Token[str]]:
+    """Resolve and bind a sanitized correlation ID for a background task execution.
+
+    Uses the caller-supplied ``correlation_id`` when valid, otherwise preserves
+    an active non-default context correlation ID or generates a fresh hex ID.
+
+    Args:
+        correlation_id: Optional caller-supplied correlation identifier.
+
+    Returns:
+        A ``(bound_id, token)`` tuple; callers must pass ``token`` to
+        :func:`config.logging_utils.reset_correlation_id` in a ``finally`` block.
+    """
+    bound_id = sanitize_correlation_id(correlation_id)
+    if bound_id is None:
+        current_id = get_correlation_id()
+        bound_id = current_id if current_id != DEFAULT_CORRELATION_ID else generate_correlation_id()
+    return bound_id, set_correlation_id(bound_id)
+
+
 @task(queue_name="solver")
-def solve_puzzle_task(solve_job_id: int) -> dict[str, object]:
+def solve_puzzle_task(
+    solve_job_id: int,
+    correlation_id: str | None = None,
+) -> dict[str, object]:
     """Execute a background Sudoku solve job with row-locked state transitions.
 
     Transitions the ``SolveJob`` from ``pending`` to ``running`` under a short
@@ -155,178 +189,189 @@ def solve_puzzle_task(solve_job_id: int) -> dict[str, object]:
 
     Args:
         solve_job_id: Primary key of the :class:`puzzles.models.SolveJob` row.
+        correlation_id: Optional request correlation ID propagated from the
+            enqueuing web request for end-to-end log tracing.
 
     Returns:
         A JSON-serializable summary dictionary describing the task outcome.
     """
-    with transaction.atomic():
-        job = (
-            SolveJob.objects.select_for_update()
-            .select_related("puzzle")
-            .filter(pk=solve_job_id)
-            .first()
-        )
-        if job is None:
-            logger.warning(
-                "SolveJob %s not found; skipping solve_puzzle_task",
-                solve_job_id,
-                extra={
-                    "event": "solve_task_missing_job",
-                    "solve_job_id": solve_job_id,
-                    "queue_name": "solver",
-                },
+    bound_cid, cid_token = _bind_task_correlation_id(correlation_id)
+    try:
+        with transaction.atomic():
+            job = (
+                SolveJob.objects.select_for_update()
+                .select_related("puzzle")
+                .filter(pk=solve_job_id)
+                .first()
             )
-            return {"status": "missing", "solve_job_id": solve_job_id}
+            if job is None:
+                logger.warning(
+                    "SolveJob %s not found; skipping solve_puzzle_task",
+                    solve_job_id,
+                    extra={
+                        "event": "solve_task_missing_job",
+                        "solve_job_id": solve_job_id,
+                        "correlation_id": bound_cid,
+                        "queue_name": "solver",
+                    },
+                )
+                return {"status": "missing", "solve_job_id": solve_job_id}
 
-        if job.is_terminal:
-            logger.info(
-                "Skipping already-terminal SolveJob %s (status=%s)",
-                solve_job_id,
-                job.status,
-                extra={
-                    "event": "solve_task_skipped_terminal",
-                    "solve_job_id": solve_job_id,
-                    "job_token": job.job_token,
+            if job.is_terminal:
+                logger.info(
+                    "Skipping already-terminal SolveJob %s (status=%s)",
+                    solve_job_id,
+                    job.status,
+                    extra={
+                        "event": "solve_task_skipped_terminal",
+                        "solve_job_id": solve_job_id,
+                        "job_token": job.job_token,
+                        "status": str(job.status),
+                        "correlation_id": bound_cid,
+                        "queue_name": "solver",
+                    },
+                )
+                return {
                     "status": str(job.status),
+                    "solve_job_id": solve_job_id,
+                    "skipped": True,
+                }
+
+            job.status = SolveJob.Status.RUNNING
+            job.started_at = timezone.now()
+            job.save(update_fields=["status", "started_at"])
+            puzzle = job.puzzle
+            job_mode = job.mode
+            job_token = job.job_token
+
+        timeout_seconds = _get_solver_task_timeout_seconds()
+        started = time.perf_counter()
+
+        try:
+            domain_puzzle = puzzle.to_domain_puzzle()
+            solve_result = solve_puzzle(
+                domain_puzzle,
+                max_solutions=2,
+                timeout_seconds=timeout_seconds,
+            )
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+
+            with transaction.atomic():
+                if solve_result.status is SolveStatus.TIMEOUT:
+                    job.status = SolveJob.Status.TIMEOUT
+                    job.error_message = "Solver exceeded time budget."
+                    job.duration_ms = duration_ms
+                    job.finished_at = timezone.now()
+                    job.save(
+                        update_fields=[
+                            "status",
+                            "error_message",
+                            "duration_ms",
+                            "finished_at",
+                        ]
+                    )
+                    if puzzle.solution_status == Puzzle.SolutionStatus.PENDING:
+                        puzzle.solution_status = Puzzle.SolutionStatus.TIMEOUT
+                        puzzle.save(update_fields=["solution_status", "updated_at"])
+                else:
+                    from puzzles.services.solver_service import apply_solve_outcome_to_puzzle
+
+                    apply_solve_outcome_to_puzzle(
+                        puzzle,
+                        solve_result=solve_result,
+                        include_steps=(job_mode == SolveJob.Mode.STEPS),
+                    )
+                    job.status = SolveJob.Status.SUCCEEDED
+                    job.error_message = ""
+                    job.duration_ms = duration_ms
+                    job.finished_at = timezone.now()
+                    job.save(
+                        update_fields=[
+                            "status",
+                            "error_message",
+                            "duration_ms",
+                            "finished_at",
+                        ]
+                    )
+        except Exception as exc:
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            with transaction.atomic():
+                job.status = SolveJob.Status.FAILED
+                job.error_message = str(exc)[:500]
+                job.duration_ms = duration_ms
+                job.finished_at = timezone.now()
+                job.save(
+                    update_fields=[
+                        "status",
+                        "error_message",
+                        "duration_ms",
+                        "finished_at",
+                    ]
+                )
+            logger.exception(
+                "SolveJob %s failed with %s",
+                solve_job_id,
+                type(exc).__name__,
+                extra={
+                    "event": "solve_task_failed",
+                    "solve_job_id": solve_job_id,
+                    "job_token": job_token,
+                    "puzzle_id": puzzle.pk,
+                    "duration_ms": duration_ms,
+                    "correlation_id": bound_cid,
                     "queue_name": "solver",
                 },
             )
             return {
-                "status": str(job.status),
                 "solve_job_id": solve_job_id,
-                "skipped": True,
+                "status": str(job.status),
+                "solution_status": str(puzzle.solution_status),
+                "duration_ms": duration_ms,
             }
 
-        job.status = SolveJob.Status.RUNNING
-        job.started_at = timezone.now()
-        job.save(update_fields=["status", "started_at"])
-        puzzle = job.puzzle
-        job_mode = job.mode
-        job_token = job.job_token
-
-    timeout_seconds = _get_solver_task_timeout_seconds()
-    started = time.perf_counter()
-
-    try:
-        domain_puzzle = puzzle.to_domain_puzzle()
-        solve_result = solve_puzzle(
-            domain_puzzle,
-            max_solutions=2,
-            timeout_seconds=timeout_seconds,
-        )
-        duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
-
-        with transaction.atomic():
-            if solve_result.status is SolveStatus.TIMEOUT:
-                job.status = SolveJob.Status.TIMEOUT
-                job.error_message = "Solver exceeded time budget."
-                job.duration_ms = duration_ms
-                job.finished_at = timezone.now()
-                job.save(
-                    update_fields=[
-                        "status",
-                        "error_message",
-                        "duration_ms",
-                        "finished_at",
-                    ]
-                )
-                if puzzle.solution_status == Puzzle.SolutionStatus.PENDING:
-                    puzzle.solution_status = Puzzle.SolutionStatus.TIMEOUT
-                    puzzle.save(update_fields=["solution_status", "updated_at"])
-            else:
-                from puzzles.services.solver_service import apply_solve_outcome_to_puzzle
-
-                apply_solve_outcome_to_puzzle(
-                    puzzle,
-                    solve_result=solve_result,
-                    include_steps=(job_mode == SolveJob.Mode.STEPS),
-                )
-                job.status = SolveJob.Status.SUCCEEDED
-                job.error_message = ""
-                job.duration_ms = duration_ms
-                job.finished_at = timezone.now()
-                job.save(
-                    update_fields=[
-                        "status",
-                        "error_message",
-                        "duration_ms",
-                        "finished_at",
-                    ]
-                )
-    except Exception as exc:
-        duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
-        with transaction.atomic():
-            job.status = SolveJob.Status.FAILED
-            job.error_message = str(exc)[:500]
-            job.duration_ms = duration_ms
-            job.finished_at = timezone.now()
-            job.save(
-                update_fields=[
-                    "status",
-                    "error_message",
-                    "duration_ms",
-                    "finished_at",
-                ]
+        if solve_result.status is SolveStatus.TIMEOUT:
+            logger.warning(
+                "SolveJob %s timed out after %.3f ms",
+                solve_job_id,
+                duration_ms,
+                extra={
+                    "event": "solve_task_timeout",
+                    "solve_job_id": solve_job_id,
+                    "job_token": job_token,
+                    "puzzle_id": puzzle.pk,
+                    "duration_ms": duration_ms,
+                    "timeout_seconds": timeout_seconds,
+                    "correlation_id": bound_cid,
+                    "queue_name": "solver",
+                },
             )
-        logger.exception(
-            "SolveJob %s failed with %s",
-            solve_job_id,
-            type(exc).__name__,
-            extra={
-                "event": "solve_task_failed",
-                "solve_job_id": solve_job_id,
-                "job_token": job_token,
-                "puzzle_id": puzzle.pk,
-                "duration_ms": duration_ms,
-                "queue_name": "solver",
-            },
-        )
+        else:
+            logger.info(
+                "Completed SolveJob %s with outcome %s in %.3f ms",
+                solve_job_id,
+                puzzle.solution_status,
+                duration_ms,
+                extra={
+                    "event": "solve_task_succeeded",
+                    "solve_job_id": solve_job_id,
+                    "job_token": job_token,
+                    "puzzle_id": puzzle.pk,
+                    "mode": str(job_mode),
+                    "solution_status": str(puzzle.solution_status),
+                    "duration_ms": duration_ms,
+                    "correlation_id": bound_cid,
+                    "queue_name": "solver",
+                },
+            )
+
         return {
             "solve_job_id": solve_job_id,
             "status": str(job.status),
             "solution_status": str(puzzle.solution_status),
             "duration_ms": duration_ms,
         }
-
-    if solve_result.status is SolveStatus.TIMEOUT:
-        logger.warning(
-            "SolveJob %s timed out after %.3f ms",
-            solve_job_id,
-            duration_ms,
-            extra={
-                "event": "solve_task_timeout",
-                "solve_job_id": solve_job_id,
-                "job_token": job_token,
-                "puzzle_id": puzzle.pk,
-                "duration_ms": duration_ms,
-                "timeout_seconds": timeout_seconds,
-                "queue_name": "solver",
-            },
-        )
-    else:
-        logger.info(
-            "Completed SolveJob %s with outcome %s in %.3f ms",
-            solve_job_id,
-            puzzle.solution_status,
-            duration_ms,
-            extra={
-                "event": "solve_task_succeeded",
-                "solve_job_id": solve_job_id,
-                "job_token": job_token,
-                "puzzle_id": puzzle.pk,
-                "mode": str(job_mode),
-                "solution_status": str(puzzle.solution_status),
-                "duration_ms": duration_ms,
-                "queue_name": "solver",
-            },
-        )
-
-    return {
-        "solve_job_id": solve_job_id,
-        "status": str(job.status),
-        "solution_status": str(puzzle.solution_status),
-        "duration_ms": duration_ms,
-    }
+    finally:
+        reset_correlation_id(cid_token)
 
 
 @task(queue_name="generator")
@@ -767,7 +812,11 @@ def send_account_email_task(
 
 
 @task(queue_name="ocr")
-def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, object]:
+def process_ocr_import_task(
+    ocr_job_id: int,
+    temp_image_path: str,
+    correlation_id: str | None = None,
+) -> dict[str, object]:
     """Run background OCR extraction for an ``OCRImportJob`` and purge the temp file.
 
     Transitions the ``OCRImportJob`` from ``pending`` to ``running`` under a
@@ -779,10 +828,13 @@ def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, 
     Args:
         ocr_job_id: Primary key of the :class:`puzzles.models.OCRImportJob` row.
         temp_image_path: Filesystem path to the staged EXIF-stripped image.
+        correlation_id: Optional request correlation ID propagated from the
+            uploading web request for end-to-end log tracing.
 
     Returns:
         JSON-serializable summary dictionary describing the OCR task outcome.
     """
+    bound_cid, cid_token = _bind_task_correlation_id(correlation_id)
     image_path = Path(temp_image_path)
     try:
         with transaction.atomic():
@@ -794,6 +846,7 @@ def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, 
                     extra={
                         "event": "ocr_task_missing_job",
                         "ocr_job_id": ocr_job_id,
+                        "correlation_id": bound_cid,
                         "queue_name": "ocr",
                     },
                 )
@@ -809,6 +862,7 @@ def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, 
                         "ocr_job_id": ocr_job_id,
                         "job_token": job.job_token,
                         "status": str(job.status),
+                        "correlation_id": bound_cid,
                         "queue_name": "ocr",
                     },
                 )
@@ -869,6 +923,7 @@ def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, 
                     "ocr_job_id": ocr_job_id,
                     "job_token": job_token,
                     "duration_ms": duration_ms,
+                    "correlation_id": bound_cid,
                     "queue_name": "ocr",
                 },
             )
@@ -889,6 +944,7 @@ def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, 
                 "job_token": job_token,
                 "low_confidence_count": len(extraction.low_confidence_cells),
                 "duration_ms": duration_ms,
+                "correlation_id": bound_cid,
                 "queue_name": "ocr",
             },
         )
@@ -900,3 +956,4 @@ def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, 
         }
     finally:
         image_path.unlink(missing_ok=True)
+        reset_correlation_id(cid_token)
