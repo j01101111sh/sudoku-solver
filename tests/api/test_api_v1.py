@@ -278,7 +278,7 @@ def test_job_status_succeeded_includes_solution_result(client: Client) -> None:
     solution_str = grid_to_string(CLASSIC_EASY_SOLUTION)
     puzzle = Puzzle.objects.create(
         variant=Puzzle.Variant.CLASSIC,
-        grid=CLASSIC_EASY.to_string(),
+        givens=CLASSIC_EASY.to_string(),
         cages_json=[],
         canonical_hash=CLASSIC_EASY.canonical_hash(),
         solution=solution_str,
