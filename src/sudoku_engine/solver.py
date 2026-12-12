@@ -17,6 +17,16 @@ from dataclasses import dataclass
 from typing import Final
 
 from sudoku_engine.combinations import get_cage_combination_masks
+from sudoku_engine.constraints import (
+    ALL_HOUSES,
+    BOX_CELLS,
+    CELL_PEER_SETS,
+    CELL_PEERS,
+    COL_CELLS,
+    ROW_CELLS,
+    build_houses,
+    build_peer_table,
+)
 from sudoku_engine.models import (
     ALL_DIGITS_MASK,
     BOARD_SIZE,
@@ -52,27 +62,8 @@ _MAX_VIRTUAL_CAGE_SIZE: Final[int] = 4
 _TIMEOUT_CHECK_INTERVAL_MASK: Final[int] = 15
 
 # ---------------------------------------------------------------------------
-# Precomputed 9x9 board geometry
+# Precomputed 9x9 board geometry lookups
 # ---------------------------------------------------------------------------
-
-ROW_CELLS: tuple[tuple[int, ...], ...] = tuple(
-    tuple(row * BOARD_SIZE + col for col in range(BOARD_SIZE)) for row in range(BOARD_SIZE)
-)
-
-COL_CELLS: tuple[tuple[int, ...], ...] = tuple(
-    tuple(row * BOARD_SIZE + col for row in range(BOARD_SIZE)) for col in range(BOARD_SIZE)
-)
-
-BOX_CELLS: tuple[tuple[int, ...], ...] = tuple(
-    tuple(
-        ((box // BOX_SIZE) * BOX_SIZE + dr) * BOARD_SIZE + ((box % BOX_SIZE) * BOX_SIZE + dc)
-        for dr in range(BOX_SIZE)
-        for dc in range(BOX_SIZE)
-    )
-    for box in range(BOARD_SIZE)
-)
-
-ALL_HOUSES: tuple[tuple[int, ...], ...] = ROW_CELLS + COL_CELLS + BOX_CELLS
 
 _CELL_ROW: Final[tuple[int, ...]] = tuple(index // BOARD_SIZE for index in range(CELL_COUNT))
 _CELL_COL: Final[tuple[int, ...]] = tuple(index % BOARD_SIZE for index in range(CELL_COUNT))
@@ -80,20 +71,6 @@ _CELL_BOX: Final[tuple[int, ...]] = tuple(
     ((index // BOARD_SIZE) // BOX_SIZE) * BOX_SIZE + ((index % BOARD_SIZE) // BOX_SIZE)
     for index in range(CELL_COUNT)
 )
-
-CELL_PEER_SETS: tuple[frozenset[int], ...] = tuple(
-    frozenset(
-        (
-            set(ROW_CELLS[_CELL_ROW[index]])
-            | set(COL_CELLS[_CELL_COL[index]])
-            | set(BOX_CELLS[_CELL_BOX[index]])
-        )
-        - {index}
-    )
-    for index in range(CELL_COUNT)
-)
-
-CELL_PEERS: tuple[tuple[int, ...], ...] = tuple(tuple(sorted(peers)) for peers in CELL_PEER_SETS)
 
 _CELL_HOUSE_MASK: Final[tuple[int, ...]] = tuple(
     (1 << _CELL_ROW[index])
@@ -749,10 +726,13 @@ class _ExactSolver:
     """Compiled exact solver instance for a single validated Classic or Killer puzzle."""
 
     __slots__ = (
+        "_all_houses_dirty_mask",
         "_cell_constraint_mask",
+        "_cell_house_mask",
         "_cell_min_cage_size",
         "_constraints",
         "_extended_peers",
+        "_houses",
         "_is_killer",
     )
 
@@ -761,14 +741,29 @@ class _ExactSolver:
         puzzle: SudokuPuzzle,
         virtual_cages: tuple[VirtualCage, ...],
     ) -> None:
-        """Compile peer lists and cage constraint indices for ``puzzle``."""
+        """Compile peer lists, houses, and cage constraint indices for ``puzzle``."""
         self._is_killer = puzzle.variant is PuzzleVariant.KILLER and bool(puzzle.cages)
 
-        peer_sets = [set(peers) for peers in CELL_PEER_SETS]
+        base_peers = build_peer_table(puzzle.modifiers)
+        houses = build_houses(puzzle.modifiers)
+        self._houses = houses
+        if houses is ALL_HOUSES:
+            self._cell_house_mask = _CELL_HOUSE_MASK
+            self._all_houses_dirty_mask = _ALL_HOUSES_DIRTY_MASK
+        else:
+            cell_h_masks = [0] * CELL_COUNT
+            for h_idx, house in enumerate(houses):
+                bit = 1 << h_idx
+                for cell in house:
+                    cell_h_masks[cell] |= bit
+            self._cell_house_mask = tuple(cell_h_masks)
+            self._all_houses_dirty_mask = (1 << len(houses)) - 1
+
         constraints: list[_CageConstraint] = []
         cell_min_cage_size = [BOARD_SIZE + 1] * CELL_COUNT
 
         if self._is_killer:
+            peer_sets = [set(peers) for peers in base_peers]
             for cage in puzzle.cages:
                 indices = tuple(sorted(coord.index for coord in cage.cells))
                 constraints.append(
@@ -799,8 +794,11 @@ class _ExactSolver:
                     if vc_size < cell_min_cage_size[idx]:
                         cell_min_cage_size[idx] = vc_size
 
+            self._extended_peers = tuple(tuple(sorted(peers)) for peers in peer_sets)
+        else:
+            self._extended_peers = base_peers
+
         self._constraints = tuple(constraints)
-        self._extended_peers = tuple(tuple(sorted(peers)) for peers in peer_sets)
         self._cell_min_cage_size = tuple(cell_min_cage_size)
 
         cell_c_masks = [0] * CELL_COUNT
@@ -827,7 +825,8 @@ class _ExactSolver:
             contradiction is detected.
         """
         extended_peers = self._extended_peers
-        cell_house_mask = _CELL_HOUSE_MASK
+        houses = self._houses
+        cell_house_mask = self._cell_house_mask
         cell_constraint_mask = self._cell_constraint_mask
         constraints = self._constraints
         is_killer = self._is_killer
@@ -900,7 +899,7 @@ class _ExactSolver:
                     lsb = houses_to_check & -houses_to_check
                     house_idx = lsb.bit_length() - 1
                     houses_to_check ^= lsb
-                    house = ALL_HOUSES[house_idx]
+                    house = houses[house_idx]
 
                     seen_once = 0
                     seen_twice = 0
@@ -1102,7 +1101,7 @@ class _ExactSolver:
                 next_grid,
                 unsolved,
                 [branch_cell],
-                _CELL_HOUSE_MASK[branch_cell],
+                self._cell_house_mask[branch_cell],
                 self._cell_constraint_mask[branch_cell] if self._is_killer else 0,
                 state,
             )
@@ -1154,7 +1153,7 @@ class _ExactSolver:
             grid,
             CELL_COUNT,
             pending_assign,
-            _ALL_HOUSES_DIRTY_MASK,
+            self._all_houses_dirty_mask,
             all_constraints_dirty,
             state,
         )
@@ -1336,9 +1335,11 @@ def is_valid_solution(puzzle: SudokuPuzzle, grid: Sequence[int]) -> bool:
     """Verify that a solved 81-int grid satisfies every rule of ``puzzle``.
 
     Checks that ``grid`` has 81 strict integers in ``1..9``, preserves every
-    non-zero given clue in ``puzzle.grid``, satisfies all 27 Classic row,
-    column, and 3x3 box uniqueness constraints, and—for Killer puzzles—obeys
-    every cage's target sum and digit distinctness constraint.
+    non-zero given clue in ``puzzle.grid``, satisfies all Classic row, column,
+    and 3x3 box uniqueness constraints, satisfies all active variant modifier
+    houses and peer constraints (e.g., Diagonal, Anti-Knight, Anti-King),
+    and—for Killer puzzles—obeys every cage's target sum and digit distinctness
+    constraint.
 
     Args:
         puzzle: Reference Classic or Killer ``SudokuPuzzle``.
@@ -1365,12 +1366,19 @@ def is_valid_solution(puzzle: SudokuPuzzle, grid: Sequence[int]) -> bool:
             return False
         values.append(digit)
 
-    for house in ALL_HOUSES:
+    for house in build_houses(puzzle.modifiers):
         house_mask = 0
         for cell in house:
             house_mask |= _DIGIT_BIT[values[cell]]
         if house_mask != ALL_DIGITS_MASK:
             return False
+
+    if puzzle.modifiers:
+        peers = build_peer_table(puzzle.modifiers)
+        for cell, digit in enumerate(values):
+            for peer in peers[cell]:
+                if peer > cell and values[peer] == digit:
+                    return False
 
     if puzzle.variant is PuzzleVariant.KILLER:
         for cage in puzzle.cages:
