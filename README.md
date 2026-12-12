@@ -44,7 +44,7 @@ curl -fsS http://localhost:8000/healthz/
 curl -fsS http://localhost:8000/readyz/
 ```
 
-For production-parity deployment with Gunicorn, WhiteNoise, read-only root filesystem, and non-root UID `10001`, see [docs/runbook.md](docs/runbook.md).
+For step-by-step local self-hosting (including home LAN access, port overrides, superuser/daily seeding, and troubleshooting), see [docs/local-hosting.md](docs/local-hosting.md). For internet-facing production deployment with Gunicorn, WhiteNoise, read-only root filesystem, and non-root UID `10001`, see [docs/runbook.md](docs/runbook.md).
 
 ### Option 2: Local Host Development (`uv` + Vite)
 
@@ -131,6 +131,7 @@ npm run build
   - [Killer Sudoku JSON Schema & Interop Formats](docs/killer-format.md) — Canonical v1 JSON schema, variant modifiers, validation invariants, SHA-256 fingerprinting, and community format support.
   - [OpenAPI 3.1 Specification](/api/v1/openapi.json) & Interactive API Docs (`/api/v1/docs/`) — Public `/api/v1/` REST endpoints and RFC 9457 error responses.
 - **Operations**:
+  - [Local Hosting Guide](docs/local-hosting.md) — Local Docker dev stack, production-parity self-hosting (HTTP LAN & HTTPS reverse proxy), native `uv` + Node.js setup, first-run seeding, and troubleshooting.
   - [Production Deployment & Operations Runbook](docs/runbook.md) — `compose.prod.yaml` deployment, `check --deploy`, migrations, RQ worker scaling, secret/API-key rotation, `/healthz/`, `/readyz/`, `/ops/metrics/`, `cleanup_stale_jobs`, and backup/restore.
   - [Architecture Blueprint & Roadmap](docs/project-plan.md) — Full project plan and epic breakdown.
 - **Architecture Decision Records (ADRs)**:
@@ -152,6 +153,7 @@ npm run build
 ├── docs/
 │   ├── adr/                    # Architecture Decision Records (ADR-001..ADR-004)
 │   ├── killer-format.md        # Canonical Killer JSON schema & import/export formats
+│   ├── local-hosting.md        # Local & home-LAN self-hosting guide
 │   ├── project-plan.md         # Architecture blueprint & roadmap
 │   └── runbook.md              # Production deployment, monitoring, scaling & backup runbook
 ├── frontend/                   # TypeScript 7.0, Tailwind CSS v4, Vite 8 & Vitest workspace
