@@ -149,7 +149,7 @@ def test_solve_classic_sync_fast_path(client: Client) -> None:
     assert "X-RateLimit-Limit" in response
     assert "X-RateLimit-Remaining" in response
     data = response.json()
-    assert data["solution_status"] == Puzzle.SolutionStatus.UNIQUE
+    assert data["solution_status"] == Puzzle.SolutionStatus.SOLVED_UNIQUE
     assert data["solution"] == grid_to_string(CLASSIC_EASY_SOLUTION)
     assert data["canonical_hash"] == CLASSIC_EASY.canonical_hash()
     assert data["source"] in {"sync", "cache", "database"}
@@ -166,7 +166,7 @@ def test_solve_killer_sync_fast_path(client: Client) -> None:
 
     assert response.status_code == 200
     data = response.json()
-    assert data["solution_status"] == Puzzle.SolutionStatus.UNIQUE
+    assert data["solution_status"] == Puzzle.SolutionStatus.SOLVED_UNIQUE
     assert data["solution"] == grid_to_string(KILLER_EASY_ZERO_GIVENS_SOLUTION)
     assert data["canonical_hash"] == KILLER_EASY_ZERO_GIVENS.canonical_hash()
 
@@ -282,7 +282,7 @@ def test_job_status_succeeded_includes_solution_result(client: Client) -> None:
         cages_json=[],
         canonical_hash=CLASSIC_EASY.canonical_hash(),
         solution=solution_str,
-        solution_status=Puzzle.SolutionStatus.UNIQUE,
+        solution_status=Puzzle.SolutionStatus.SOLVED_UNIQUE,
         difficulty_tier=Puzzle.DifficultyTier.EASY,
         difficulty_score=15,
         steps_json=[],
@@ -302,7 +302,7 @@ def test_job_status_succeeded_includes_solution_result(client: Client) -> None:
     assert data["is_terminal"] is True
     assert data["result"]["slug"] == puzzle.slug
     assert data["result"]["solution"] == solution_str
-    assert data["result"]["solution_status"] == Puzzle.SolutionStatus.UNIQUE
+    assert data["result"]["solution_status"] == Puzzle.SolutionStatus.SOLVED_UNIQUE
 
 
 @pytest.mark.django_db

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any, cast
 
 import pytest
 
@@ -284,7 +285,7 @@ def test_peer_table_house_builders_and_registry() -> None:
     ]
 
     with pytest.raises(ValueError, match="Unsupported variant modifier"):
-        constraints_for_modifiers(["invalid"])  # type: ignore[list-item]
+        constraints_for_modifiers(cast(Any, ["invalid"]))
 
 
 # ---------------------------------------------------------------------------
