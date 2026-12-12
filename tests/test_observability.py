@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -228,6 +229,7 @@ def test_solve_or_enqueue_and_ocr_view_propagate_correlation_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify solver_service and ocr_import_view pass active correlation_id on enqueue."""
+    cache.clear()
     captured_solve: list[dict[str, Any]] = []
 
     def _fake_solve_enqueue(_task_obj: Any, *args: Any, **kwargs: Any) -> None:

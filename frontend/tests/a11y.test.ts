@@ -4,7 +4,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildCellAriaLabel,
@@ -424,7 +424,7 @@ describe("WCAG 2.2 AA Accessibility & Keyboard/Screen-Reader Support", () => {
   });
 
   it("enforces WCAG 2.2 AA contrast, focus-visible outlines, reduced motion, and strict CSP", () => {
-    const cssPath = fileURLToPath(new URL("../src/styles/main.css", import.meta.url));
+    const cssPath = resolve(process.cwd(), "src/styles/main.css");
     const css = readFileSync(cssPath, "utf8");
 
     // Focus-visible outlines and prefers-reduced-motion rules
@@ -455,9 +455,7 @@ describe("WCAG 2.2 AA Accessibility & Keyboard/Screen-Reader Support", () => {
     expect(contrastRatio([203, 213, 225], darkSelectedBg)).toBeGreaterThanOrEqual(4.5);
 
     // Template ARIA & strict Django 6.0 CSP checks
-    const templatePath = fileURLToPath(
-      new URL("../../src/templates/puzzles/workspace.html", import.meta.url),
-    );
+    const templatePath = resolve(process.cwd(), "../src/templates/puzzles/workspace.html");
     const template = readFileSync(templatePath, "utf8");
     expect(template).toContain('role="grid"');
     expect(template).toContain('aria-rowindex="');
