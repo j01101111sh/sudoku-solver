@@ -44,6 +44,9 @@ jobs:
       - name: Run ty type checker
         run: uv run ty check --output-format github
 
+      - name: Run pip-audit dependency vulnerability scan
+        run: uv run --with pip-audit pip-audit --skip-editable --desc on
+
   python-tests:
     name: Python Tests
     runs-on: ubuntu-latest
@@ -96,6 +99,13 @@ jobs:
       - name: Apply Django migrations
         run: uv run python src/manage.py migrate --noinput
 
+      - name: Run Django production deploy security check
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.prod
+          DJANGO_SECRET_KEY: ci-prod-deploy-check-key-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
+          ALLOWED_HOSTS: example.com
+        run: uv run python src/manage.py check --deploy --fail-level WARNING
+
       - name: Run pytest with coverage
         run: |
           set -o pipefail
@@ -137,6 +147,9 @@ jobs:
             npm install
           fi
 
+      - name: Audit frontend dependencies for high-severity vulnerabilities
+        run: npm audit --audit-level=high
+
       - name: Run TypeScript 7.0 type check
         run: npm run typecheck
 
@@ -167,11 +180,13 @@ jobs:
           uid="$(docker run --rm sudoku-solver:ci id -u)"
           test "$uid" = "10001"
 
-      - name: Run Django system check inside container
+      - name: Run Django production deploy check inside container
         run: >-
           docker run --rm
-          -e DJANGO_SECRET_KEY=ci-smoke
+          -e DJANGO_SETTINGS_MODULE=config.settings.prod
+          -e DJANGO_SECRET_KEY=ci-prod-deploy-check-key-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
+          -e ALLOWED_HOSTS=example.com
           -e DATABASE_URL=sqlite:///:memory:
           -e REDIS_URL=redis://localhost:6379/0
           sudoku-solver:ci
-          python src/manage.py check
+          python src/manage.py check --deploy --fail-level WARNING
