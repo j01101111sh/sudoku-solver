@@ -653,6 +653,7 @@ def solve_or_enqueue(
                 cached_payload=payload,
             )
 
+    from config.logging_utils import DEFAULT_CORRELATION_ID, get_correlation_id
     from puzzles.tasks import enqueue_on_commit, solve_puzzle_task
 
     solve_job = SolveJob.objects.create(
@@ -660,7 +661,11 @@ def solve_or_enqueue(
         mode=mode,
         status=SolveJob.Status.PENDING,
     )
-    enqueue_on_commit(solve_puzzle_task, solve_job_id=solve_job.pk)
+    enqueue_kwargs: dict[str, Any] = {"solve_job_id": solve_job.pk}
+    active_correlation_id = get_correlation_id()
+    if active_correlation_id != DEFAULT_CORRELATION_ID:
+        enqueue_kwargs["correlation_id"] = active_correlation_id
+    enqueue_on_commit(solve_puzzle_task, **enqueue_kwargs)
     logger.info(
         "Dispatched puzzle solve to background solver queue",
         extra={
