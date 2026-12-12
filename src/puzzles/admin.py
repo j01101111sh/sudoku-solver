@@ -7,10 +7,18 @@ import json
 from django.contrib import admin
 from django.utils.html import format_html
 
-from puzzles.models import DailyChallenge, Puzzle, SavedPuzzle, SolveAttempt, SolveJob
+from puzzles.models import (
+    DailyChallenge,
+    OCRImportJob,
+    Puzzle,
+    SavedPuzzle,
+    SolveAttempt,
+    SolveJob,
+)
 
 __all__ = [
     "DailyChallengeAdmin",
+    "OCRImportJobAdmin",
     "PuzzleAdmin",
     "SavedPuzzleAdmin",
     "SolveAttemptAdmin",
@@ -135,3 +143,24 @@ class SavedPuzzleAdmin(admin.ModelAdmin):
     list_filter = ("created_at", "puzzle__variant")
     search_fields = ("user__username", "puzzle__slug", "title")
     readonly_fields = ("created_at",)
+
+
+@admin.register(OCRImportJob)
+class OCRImportJobAdmin(admin.ModelAdmin):
+    """Admin interface configuration for ``puzzles.OCRImportJob``."""
+
+    list_display = (
+        "job_token",
+        "status",
+        "duration_ms",
+        "created_at",
+        "finished_at",
+    )
+    list_filter = ("status", "created_at")
+    search_fields = ("job_token", "extracted_grid")
+    readonly_fields = (
+        "job_token",
+        "created_at",
+        "started_at",
+        "finished_at",
+    )

@@ -15,6 +15,7 @@ from sudoku_engine.validation import assert_valid_puzzle
 
 __all__ = [
     "DailyChallenge",
+    "OCRImportJob",
     "Puzzle",
     "SavedPuzzle",
     "SolveAttempt",
@@ -47,7 +48,11 @@ def generate_unique_slug(model_cls: type[Puzzle], *, max_attempts: int = 10) -> 
     raise RuntimeError(msg)
 
 
-def generate_unique_job_token(model_cls: type[SolveJob], *, max_attempts: int = 10) -> str:
+def generate_unique_job_token(
+    model_cls: type[SolveJob] | type[OCRImportJob],
+    *,
+    max_attempts: int = 10,
+) -> str:
     """Generate a cryptographically random job token unique to ``model_cls``.
 
     Args:
@@ -104,6 +109,7 @@ class Puzzle(models.Model):
     canonical_hash = models.CharField(max_length=64, db_index=True, blank=True)
     givens = models.CharField(max_length=81, default="0" * 81)
     cages_json = models.JSONField(default=list, blank=True)
+    modifiers_json = models.JSONField(default=list, blank=True)
     require_full_cage_coverage = models.BooleanField(default=True)
     solution = models.CharField(max_length=81, null=True, blank=True)
     second_solution = models.CharField(max_length=81, null=True, blank=True)
@@ -154,13 +160,14 @@ class Puzzle(models.Model):
             Domain :class:`sudoku_engine.models.SudokuPuzzle` instance.
 
         Raises:
-            PuzzleValidationError: If stored ``variant``, ``givens``, or ``cages_json``
-                cannot be parsed into a valid domain representation.
+            PuzzleValidationError: If stored ``variant``, ``givens``, ``cages_json``,
+                or ``modifiers_json`` cannot be parsed into a valid domain representation.
         """
         payload: dict[str, object] = {
             "variant": self.variant,
             "grid": self.givens,
             "cages": self.cages_json if self.cages_json is not None else [],
+            "modifiers": list(self.modifiers_json) if self.modifiers_json is not None else [],
             "require_full_cage_coverage": self.require_full_cage_coverage,
         }
         return SudokuPuzzle.from_dict(payload)
@@ -225,13 +232,15 @@ class Puzzle(models.Model):
             is_pool_puzzle: Whether the puzzle belongs to the curated generator pool.
 
         Returns:
-            An unsaved :class:`Puzzle` instance with serialized cages and canonical hash.
+            An unsaved :class:`Puzzle` instance with serialized cages, modifiers,
+            and canonical hash.
         """
         return cls(
             variant=puzzle.variant.value,
             canonical_hash=puzzle.canonical_hash(),
             givens=puzzle.to_string(),
             cages_json=[cage.to_dict() for cage in puzzle.cages],
+            modifiers_json=sorted(modifier.value for modifier in puzzle.modifiers),
             require_full_cage_coverage=puzzle.require_full_cage_coverage,
             created_by=created_by,
             is_pool_puzzle=is_pool_puzzle,
@@ -426,3 +435,64 @@ class SavedPuzzle(models.Model):
         if self.title:
             return self.title
         return f"saved:{self.user_id}:{self.puzzle_id}"
+
+
+class OCRImportJob(models.Model):
+    """Background OCR photo/screenshot extraction job with confidence metadata."""
+
+    class Status(models.TextChoices):
+        """Lifecycle states for an asynchronous OCR import job."""
+
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        SUCCEEDED = "succeeded", "Succeeded"
+        FAILED = "failed", "Failed"
+
+    TERMINAL_STATUSES: ClassVar[frozenset[str]] = frozenset({Status.SUCCEEDED, Status.FAILED})
+
+    job_token = models.CharField(max_length=64, unique=True, blank=True)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    extracted_grid = models.CharField(max_length=81, blank=True, default="")
+    confidences_json = models.JSONField(default=list, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    duration_ms = models.FloatField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        """Database ordering and composite index metadata for ``OCRImportJob``."""
+
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["status", "created_at"],
+                name="ocrjob_status_created_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return a concise human-readable representation of this OCR import job."""
+        token = self.job_token or "unsaved"
+        return f"ocr:{token} ({self.status})"
+
+    @property
+    def is_terminal(self) -> bool:
+        """Return ``True`` when the OCR job has reached a terminal lifecycle status."""
+        return self.status in self.TERMINAL_STATUSES
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Populate ``job_token`` if blank before persisting.
+
+        Args:
+            *args: Positional arguments forwarded to ``models.Model.save``.
+            **kwargs: Keyword arguments forwarded to ``models.Model.save``.
+        """
+        if not self.job_token:
+            self.job_token = generate_unique_job_token(type(self))
+        super().save(*args, **kwargs)

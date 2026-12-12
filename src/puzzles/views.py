@@ -17,9 +17,22 @@ from django.utils.html import escape
 from django.views.decorators.http import require_GET, require_POST
 
 from accounts.views import compute_daily_streaks
-from puzzles.models import DailyChallenge, Puzzle, SavedPuzzle, SolveAttempt, SolveJob
+from puzzles.models import (
+    DailyChallenge,
+    OCRImportJob,
+    Puzzle,
+    SavedPuzzle,
+    SolveAttempt,
+    SolveJob,
+)
 from puzzles.presets import get_sample_presets
 from puzzles.services.guards import parse_and_validate_puzzle_request
+from puzzles.services.ocr_service import (
+    OCRValidationError,
+    compute_low_confidence_cells,
+    get_max_ocr_image_bytes,
+    stage_validated_ocr_image,
+)
 from puzzles.services.rate_limit import (
     DEFAULT_MAX_CONCURRENT_JOBS,
     RateLimitDecision,
@@ -36,7 +49,12 @@ from puzzles.services.solver_service import (
     serialize_solve_steps,
     solve_or_enqueue,
 )
-from puzzles.tasks import enqueue_on_commit, generate_token, replenish_puzzle_pool_task
+from puzzles.tasks import (
+    enqueue_on_commit,
+    generate_token,
+    process_ocr_import_task,
+    replenish_puzzle_pool_task,
+)
 from sudoku_engine.combinations import get_cage_combinations
 from sudoku_engine.exceptions import PuzzleValidationError, SolverTimeoutError
 from sudoku_engine.generator import generate_classic_puzzle, generate_killer_puzzle
@@ -792,6 +810,7 @@ def _serialize_puzzle_for_workspace(
         "difficulty": puzzle.difficulty_tier or Puzzle.DifficultyTier.EASY,
         "grid": puzzle.givens,
         "cages": list(puzzle.cages_json or []),
+        "modifiers": list(puzzle.modifiers_json or []),
         "solution": puzzle.solution,
         "share_url": reverse("puzzles:puzzle_detail", kwargs={"slug": puzzle.slug}),
         "print_url": reverse("puzzles:puzzle_print", kwargs={"slug": puzzle.slug}),
@@ -1552,3 +1571,149 @@ def daily_submit_view(request: HttpRequest) -> HttpResponse:
             "longest_streak": longest_streak,
         }
     )
+
+
+def _build_ocr_error_response(
+    request: HttpRequest,
+    *,
+    error_code: str,
+    detail: str,
+    status: int,
+) -> HttpResponse:
+    """Build a consistent HTML partial or JSON error response for OCR uploads.
+
+    Args:
+        request: Incoming Django HTTP request.
+        error_code: Machine-readable error slug.
+        detail: Human-readable explanation of the validation error.
+        status: HTTP status code (``400`` or ``413``).
+
+    Returns:
+        HTML alert fragment for partial requests, or ``JsonResponse`` otherwise.
+    """
+    if _is_partial_request(request):
+        html = (
+            f'<div role="alert" data-ocr-error data-error-code="{escape(error_code)}" '
+            'class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 '
+            'dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-100">'
+            f"{escape(detail)}</div>"
+        )
+        return HttpResponse(html, status=status, content_type="text/html; charset=utf-8")
+    return JsonResponse({"error": error_code, "detail": detail}, status=status)
+
+
+@require_POST
+def ocr_import_view(request: HttpRequest) -> HttpResponse:
+    """Validate an uploaded puzzle photo/screenshot and enqueue background OCR extraction.
+
+    Enforces the ``async_job`` Redis sliding-window rate limit, validates file
+    size (<= 5 MiB) and magic bytes (PNG/JPEG/WebP), strips EXIF metadata into
+    a private temporary file, creates an :class:`OCRImportJob`, schedules
+    :func:`process_ocr_import_task` via ``enqueue_on_commit``, and returns
+    HTTP 202 rendering ``puzzles/workspace.html#ocr_pending``.
+
+    Args:
+        request: Incoming HTTP POST multipart request with ``image`` file.
+
+    Returns:
+        HTTP 202 rendered ``#ocr_pending`` partial, or HTTP 400/413/429 error.
+    """
+    client_id = get_client_identifier(request)
+    decision = check_rate_limit("async_job", client_id)
+    if not decision.allowed:
+        return build_rate_limited_response(request, decision)
+
+    uploaded = request.FILES.get("image")
+    if uploaded is None:
+        return _build_ocr_error_response(
+            request,
+            error_code="missing_image",
+            detail="Please select a PNG, JPEG, or WebP image file to upload.",
+            status=400,
+        )
+
+    max_bytes = get_max_ocr_image_bytes()
+    uploaded_size = getattr(uploaded, "size", None)
+    if isinstance(uploaded_size, int) and uploaded_size > max_bytes:
+        return _build_ocr_error_response(
+            request,
+            error_code="image_too_large",
+            detail=f"Uploaded image exceeds the maximum size of {max_bytes} bytes.",
+            status=413,
+        )
+
+    raw_bytes = uploaded.read(max_bytes + 1)
+    try:
+        temp_path, _fmt = stage_validated_ocr_image(raw_bytes)
+    except OCRValidationError as exc:
+        return _build_ocr_error_response(
+            request,
+            error_code=exc.error_code,
+            detail=str(exc),
+            status=exc.status_code,
+        )
+
+    try:
+        job = OCRImportJob.objects.create()
+        enqueue_on_commit(process_ocr_import_task, job.pk, str(temp_path))
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+    pending_context: dict[str, Any] = {
+        "ocr_job": job,
+        "ocr_job_token": job.job_token,
+        "ocr_job_status": str(job.status),
+        "ocr_poll_url": reverse("puzzles:ocr_status", kwargs={"job_token": job.job_token}),
+    }
+    return render(request, "puzzles/workspace.html#ocr_pending", pending_context, status=202)
+
+
+@require_GET
+def ocr_status_view(request: HttpRequest, job_token: str) -> HttpResponse:
+    """Poll the status of a background ``OCRImportJob`` and return its partial.
+
+    Returns ``#ocr_pending`` while the job is queued or running, and
+    ``#ocr_result`` (with ``#ocr-payload-data`` embedded via ``json_script``)
+    once the job has reached a terminal state.
+
+    Args:
+        request: Incoming HTTP GET polling request.
+        job_token: Cryptographic token identifying the :class:`OCRImportJob`.
+
+    Returns:
+        Rendered HTML partial fragment (HTTP 200) or HTTP 404 if not found.
+    """
+    job = OCRImportJob.objects.filter(job_token=job_token).first()
+    if job is None:
+        return HttpResponse("OCR import job not found.", status=404, content_type="text/plain")
+
+    if not job.is_terminal:
+        pending_context: dict[str, Any] = {
+            "ocr_job": job,
+            "ocr_job_token": job.job_token,
+            "ocr_job_status": str(job.status),
+            "ocr_poll_url": reverse("puzzles:ocr_status", kwargs={"job_token": job.job_token}),
+        }
+        return render(request, "puzzles/workspace.html#ocr_pending", pending_context, status=200)
+
+    raw_confidences = job.confidences_json if isinstance(job.confidences_json, list) else []
+    confidences: list[float] = [
+        float(val) for val in raw_confidences if isinstance(val, (int, float))
+    ]
+    low_confidence_cells = list(compute_low_confidence_cells(confidences))
+    ocr_payload: dict[str, object] = {
+        "grid": job.extracted_grid or ("0" * CELL_COUNT),
+        "confidences": confidences,
+        "low_confidence_cells": low_confidence_cells,
+        "status": str(job.status),
+        "error_message": job.error_message,
+    }
+    result_context: dict[str, Any] = {
+        "ocr_job": job,
+        "ocr_payload": ocr_payload,
+        "ocr_status": str(job.status),
+        "ocr_error_message": job.error_message,
+        "ocr_low_confidence_count": len(low_confidence_cells),
+    }
+    return render(request, "puzzles/workspace.html#ocr_result", result_context, status=200)
