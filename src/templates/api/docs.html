@@ -1,0 +1,268 @@
+{% extends "base.html" %}
+
+{% block title %}Public API v1 Reference — Sudoku &amp; Killer Sudoku Solver{% endblock %}
+
+{% block content %}
+<div class="space-y-8">
+  <section class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="space-y-2">
+        <span class="inline-flex items-center rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+          OpenAPI {{ openapi_version }} &middot; REST / JSON
+        </span>
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
+          Public API v1 Reference
+        </h1>
+        <p class="max-w-3xl text-sm text-slate-600 dark:text-slate-300">
+          Versioned JSON REST API under <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">/api/v1/</code>
+          for solving, validating, hinting, and generating Classic &amp; Killer Sudoku puzzles, plus
+          querying Killer cage digit combinations. All error responses conform to
+          <strong>RFC 9457</strong> (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">application/problem+json</code>).
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <a
+          href="{{ openapi_url }}"
+          class="inline-flex items-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+        >
+          Download OpenAPI JSON
+        </a>
+      </div>
+    </div>
+
+    <div class="mt-6 grid gap-4 sm:grid-cols-3">
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+        <p class="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+          Anonymous Tier
+        </p>
+        <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+          {{ anonymous_rate_limit }} req / min
+        </p>
+        <p class="mt-1 text-xs text-slate-600 dark:text-slate-400">
+          No credentials required; sliding-window limit per client IP.
+        </p>
+      </div>
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+        <p class="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+          API Key Tier
+        </p>
+        <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+          {{ authenticated_rate_limit }} req / min
+        </p>
+        <p class="mt-1 text-xs text-slate-600 dark:text-slate-400">
+          Default quota for active <code class="font-mono">APIKey</code> credentials (customizable per key).
+        </p>
+      </div>
+      <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+        <p class="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+          Payload Guard
+        </p>
+        <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+          {{ max_payload_kib }} KiB max
+        </p>
+        <p class="mt-1 text-xs text-slate-600 dark:text-slate-400">
+          Oversized request bodies are rejected with HTTP 413 Problem Details.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section
+    id="authentication"
+    class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+  >
+    <h2 class="text-xl font-semibold text-slate-900 dark:text-slate-100">
+      Authentication &amp; Rate-Limit Headers
+    </h2>
+    <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+      API keys are optional. Supply a key via either the
+      <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">Authorization: Bearer &lt;key&gt;</code>
+      header or the
+      <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">X-API-Key: &lt;key&gt;</code>
+      header to unlock higher per-minute rate limits. Keys are salted and SHA-256 hashed at rest;
+      invalid or revoked keys return HTTP <code class="font-mono">401 Unauthorized</code>.
+    </p>
+    <div class="mt-4 grid gap-4 md:grid-cols-2">
+      <div class="rounded-lg bg-slate-900 p-4 text-xs text-slate-100 dark:bg-slate-950">
+        <p class="mb-2 font-semibold text-slate-300">Bearer Token Header</p>
+        <pre class="overflow-x-auto font-mono"><code>Authorization: Bearer sk_your_api_key_here</code></pre>
+      </div>
+      <div class="rounded-lg bg-slate-900 p-4 text-xs text-slate-100 dark:bg-slate-950">
+        <p class="mb-2 font-semibold text-slate-300">X-API-Key Header</p>
+        <pre class="overflow-x-auto font-mono"><code>X-API-Key: sk_your_api_key_here</code></pre>
+      </div>
+    </div>
+    <p class="mt-4 text-xs text-slate-600 dark:text-slate-400">
+      Responses include <code class="font-mono">X-RateLimit-Limit</code> and
+      <code class="font-mono">X-RateLimit-Remaining</code>. When a quota is exhausted, the API
+      returns HTTP <code class="font-mono">429 Too Many Requests</code> with a
+      <code class="font-mono">Retry-After</code> header in seconds.
+    </p>
+  </section>
+
+  <section id="endpoints" class="space-y-6">
+    <h2 class="text-xl font-semibold text-slate-900 dark:text-slate-100">
+      Endpoints
+    </h2>
+
+    <article class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="rounded-md bg-emerald-100 px-2.5 py-1 font-mono text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+          POST
+        </span>
+        <h3 class="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">
+          /api/v1/solve/
+        </h3>
+      </div>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+        Solves a Classic or Killer Sudoku puzzle via the Redis cache, PostgreSQL canonical lookup,
+        or bounded synchronous exact bitmask solver (HTTP <code class="font-mono">200</code>).
+        Set <code class="font-mono">"force_async": true</code> or submit a long-running puzzle to
+        receive HTTP <code class="font-mono">202 Accepted</code> with a
+        <code class="font-mono">job_token</code> and <code class="font-mono">status_url</code>.
+        Supports <code class="font-mono">mode</code> values:
+        <code class="font-mono">"solve"</code>, <code class="font-mono">"steps"</code>, and
+        <code class="font-mono">"uniqueness"</code>.
+      </p>
+      <div class="mt-4 rounded-lg bg-slate-900 p-4 text-xs text-slate-100 dark:bg-slate-950">
+        <pre class="overflow-x-auto font-mono"><code>{
+  "variant": "classic",
+  "grid": "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
+  "cages": [],
+  "mode": "solve",
+  "force_async": false
+}</code></pre>
+      </div>
+    </article>
+
+    <article class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="rounded-md bg-sky-100 px-2.5 py-1 font-mono text-xs font-bold text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+          GET
+        </span>
+        <h3 class="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">
+          /api/v1/jobs/&lt;job_token&gt;/
+        </h3>
+      </div>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+        Polls the lifecycle state of an asynchronous solve job (<code class="font-mono">pending</code>,
+        <code class="font-mono">running</code>, <code class="font-mono">succeeded</code>,
+        <code class="font-mono">failed</code>, or <code class="font-mono">timeout</code>). When
+        <code class="font-mono">status</code> is <code class="font-mono">"succeeded"</code>, the
+        response includes a <code class="font-mono">result</code> object with the solved grid,
+        difficulty metadata, and deduction steps. Unknown tokens return HTTP
+        <code class="font-mono">404 Not Found</code>.
+      </p>
+    </article>
+
+    <article class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="rounded-md bg-emerald-100 px-2.5 py-1 font-mono text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+          POST
+        </span>
+        <h3 class="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">
+          /api/v1/validate/
+        </h3>
+      </div>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+        Structurally validates a Classic or Killer Sudoku JSON payload without solving it. Returns
+        HTTP <code class="font-mono">200</code> with
+        <code class="font-mono">{"valid": true, "variant": "...", "canonical_hash": "...", "errors": []}</code>
+        when valid, or <code class="font-mono">"valid": false</code> with granular validation
+        messages in <code class="font-mono">errors</code>.
+      </p>
+    </article>
+
+    <article class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="rounded-md bg-emerald-100 px-2.5 py-1 font-mono text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+          POST
+        </span>
+        <h3 class="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">
+          /api/v1/hints/
+        </h3>
+      </div>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+        Computes the next human-style logical deduction step (placement or candidate elimination)
+        with an explanation, technique name, difficulty weight, and highlighted cells/cages. Accepts
+        an optional <code class="font-mono">"allow_fallback": true</code> flag. Already-complete
+        boards return <code class="font-mono">{"hint": null, "solved": true}</code>.
+      </p>
+    </article>
+
+    <article class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="rounded-md bg-sky-100 px-2.5 py-1 font-mono text-xs font-bold text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+          GET
+        </span>
+        <h3 class="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">
+          /api/v1/killer/combinations/
+        </h3>
+      </div>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+        Lists all distinct-digit combinations for a Killer Sudoku cage given required query
+        parameters <code class="font-mono">size</code> (<code class="font-mono">1..9</code>) and
+        <code class="font-mono">sum</code> (<code class="font-mono">1..45</code>), plus optional
+        comma-separated <code class="font-mono">include</code> and
+        <code class="font-mono">exclude</code> digit filters.
+      </p>
+      <div class="mt-4 rounded-lg bg-slate-900 p-4 text-xs text-slate-100 dark:bg-slate-950">
+        <pre class="overflow-x-auto font-mono"><code>GET /api/v1/killer/combinations/?size=3&amp;sum=15&amp;include=2&amp;exclude=9</code></pre>
+      </div>
+    </article>
+
+    <article class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="rounded-md bg-emerald-100 px-2.5 py-1 font-mono text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+          POST
+        </span>
+        <h3 class="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">
+          /api/v1/generate/
+        </h3>
+      </div>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+        Generates a uniquely solvable Classic or Killer Sudoku puzzle on demand with verified
+        difficulty grading. Accepts <code class="font-mono">variant</code>
+        (<code class="font-mono">"classic"</code> or <code class="font-mono">"killer"</code>),
+        <code class="font-mono">difficulty</code> (<code class="font-mono">"easy"</code>,
+        <code class="font-mono">"medium"</code>, <code class="font-mono">"hard"</code>,
+        <code class="font-mono">"expert"</code>, <code class="font-mono">"diabolical"</code>),
+        optional <code class="font-mono">symmetric</code> boolean, and optional integer
+        <code class="font-mono">seed</code>.
+      </p>
+      <div class="mt-4 rounded-lg bg-slate-900 p-4 text-xs text-slate-100 dark:bg-slate-950">
+        <pre class="overflow-x-auto font-mono"><code>{
+  "variant": "killer",
+  "difficulty": "easy",
+  "seed": 42
+}</code></pre>
+      </div>
+    </article>
+  </section>
+
+  <section
+    id="errors"
+    class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+  >
+    <h2 class="text-xl font-semibold text-slate-900 dark:text-slate-100">
+      RFC 9457 Error Responses (<code class="font-mono text-base">application/problem+json</code>)
+    </h2>
+    <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
+      All 4xx and 5xx errors return the
+      <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">application/problem+json</code>
+      media type with <code class="font-mono">type</code>, <code class="font-mono">title</code>,
+      <code class="font-mono">status</code>, <code class="font-mono">detail</code>, and an optional
+      <code class="font-mono">errors</code> list.
+    </p>
+    <div class="mt-4 rounded-lg bg-slate-900 p-4 text-xs text-slate-100 dark:bg-slate-950">
+      <pre class="overflow-x-auto font-mono"><code>{
+  "type": "https://sudoku-solver.dev/problems/invalid-puzzle",
+  "title": "Invalid Puzzle",
+  "status": 400,
+  "detail": "Puzzle payload failed structural validation.",
+  "errors": ["Grid must contain exactly 81 cells."]
+}</code></pre>
+    </div>
+  </section>
+</div>
+{% endblock %}
