@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Sudoku &amp; Killer Sudoku Solver{% endblock %}</title>
+    {% block head_meta %}{% endblock %}
     {% vite_asset 'src/main.ts' %}
   </head>
   <body class="min-h-full bg-slate-50 text-slate-900 antialiased transition-colors dark:bg-slate-950 dark:text-slate-100">
@@ -16,6 +17,12 @@
           <a href="{% url 'puzzles:workspace' %}" class="text-sm font-medium text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-indigo-400">
             Solver
           </a>
+          <a href="{% url 'puzzles:play' %}" class="text-sm font-medium text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-indigo-400">
+            Play
+          </a>
+          <a href="{% url 'puzzles:daily_hub' %}" class="text-sm font-medium text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-indigo-400">
+            Daily
+          </a>
           <a href="{% url 'puzzles:killer_combinations' %}" class="text-sm font-medium text-slate-700 hover:text-indigo-600 dark:text-slate-200 dark:hover:text-indigo-400">
             Killer Calculator
           </a>
@@ -25,6 +32,15 @@
           <a href="{% url 'readyz' %}" class="text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
             Readiness
           </a>
+          {% if request.user.is_authenticated %}
+            <a href="{% url 'accounts:dashboard' %}" class="text-sm font-medium text-indigo-700 hover:text-indigo-500 dark:text-indigo-300 dark:hover:text-indigo-200">
+              Account
+            </a>
+          {% else %}
+            <a href="{% url 'accounts:login' %}" class="text-sm font-medium text-indigo-700 hover:text-indigo-500 dark:text-indigo-300 dark:hover:text-indigo-200">
+              Sign In
+            </a>
+          {% endif %}
           <button
             type="button"
             data-theme-toggle

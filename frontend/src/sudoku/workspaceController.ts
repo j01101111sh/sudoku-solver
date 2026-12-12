@@ -6,7 +6,15 @@
  * inline `style` mutations, zero `innerHTML`, and zero executable `<script>` tags.
  */
 
-import { fetchPartial, PartialRequestError, showToast, swapPartial } from "../partials";
+import {
+  CSRF_COOKIE_NAME,
+  CSRF_HEADER,
+  fetchPartial,
+  getCookie,
+  PartialRequestError,
+  showToast,
+  swapPartial,
+} from "../partials";
 import { BoardStore } from "./boardStore";
 import { combinationKey, getKillerCombinations } from "./combinations";
 import {
@@ -17,9 +25,22 @@ import {
   indexToCoord,
 } from "./killerCages";
 import {
+  computeAutoCandidates,
+  formatElapsedTime,
+  isEntryMistake,
+  isVictoryState,
+  loadPlayProgress,
+  prunePeerPencilMarks,
+  savePlayProgress,
+  type MistakeMode,
+  type WorkspaceMode,
+} from "./playEngine";
+import {
   BOARD_SIZE,
   BOX_SIZE,
   CELL_COUNT,
+  type PencilMode,
+  type PresetCagePayload,
   type PresetPuzzle,
   type PuzzleVariant,
   type SolveStepPayload,
@@ -41,6 +62,128 @@ interface SolvePayloadJson {
   readonly solution?: string | null;
   readonly second_solution?: string | null;
   readonly error_message?: string;
+}
+
+/** Expected JSON payload embedded in `#initial-puzzle-data` or returned by `/play/new/`. */
+interface InitialPuzzlePayload {
+  readonly slug?: string | null;
+  readonly variant: PuzzleVariant;
+  readonly difficulty?: string;
+  readonly grid: string;
+  readonly cages?: readonly PresetCagePayload[];
+  readonly solution?: string | null;
+  readonly daily_challenge_id?: number | null;
+  readonly print_url?: string | null;
+  readonly share_url?: string | null;
+}
+
+/** Expected JSON response from `POST /import/`. */
+interface ImportResponseJson {
+  readonly variant?: PuzzleVariant;
+  readonly grid?: string;
+  readonly cages?: readonly PresetCagePayload[];
+  readonly error?: string;
+  readonly details?: readonly string[];
+}
+
+/** Expected JSON response from `POST /share/`. */
+interface ShareResponseJson {
+  readonly slug?: string;
+  readonly share_url?: string;
+  readonly print_url?: string;
+  readonly error?: string;
+}
+
+/** Expected JSON response from `POST /daily/submit/`. */
+interface DailySubmitResponseJson {
+  readonly verified?: boolean;
+  readonly current_streak?: number;
+  readonly longest_streak?: number;
+  readonly error?: string;
+}
+
+/**
+ * Sends a CSRF-authenticated JSON `POST` request and safely parses the JSON response.
+ *
+ * @param url - Target endpoint URL.
+ * @param body - Serializable JSON request body.
+ * @param root - Document used to read Django's CSRF cookie.
+ * @returns Response status metadata and parsed JSON body (or `null`).
+ */
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  root: Document,
+): Promise<{ readonly ok: boolean; readonly status: number; readonly data: T | null }> {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  });
+  const csrfToken = getCookie(CSRF_COOKIE_NAME, root.cookie);
+  if (csrfToken !== null && csrfToken.length > 0) {
+    headers.set(CSRF_HEADER, csrfToken);
+  }
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers,
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+  });
+
+  let data: T | null = null;
+  try {
+    data = (await response.json()) as T;
+  } catch {
+    data = null;
+  }
+
+  return { ok: response.ok, status: response.status, data };
+}
+
+/**
+ * Attempts to write `text` to the system clipboard, returning `false` if unavailable
+ * or denied by browser permissions.
+ *
+ * @param text - Plain text to copy.
+ * @returns `true` if `navigator.clipboard.writeText` succeeded, otherwise `false`.
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard !== undefined &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Sets a {@link BoardStore}'s active pencil mode to `target` without toggling it off.
+ *
+ * @param store - Target board store.
+ * @param target - Desired {@link PencilMode}.
+ */
+function setStorePencilMode(store: BoardStore, target: PencilMode): void {
+  if (store.pencilMode !== target) {
+    store.togglePencilMode(target);
+  }
+}
+
+/**
+ * Type guard checking whether a string is a supported {@link MistakeMode}.
+ *
+ * @param value - Candidate mistake mode string.
+ * @returns `true` if `value` is `"off"`, `"conflicts"`, or `"solution"`.
+ */
+function isMistakeModeValue(value: string): value is MistakeMode {
+  return value === "off" || value === "conflicts" || value === "solution";
 }
 
 /**
@@ -633,11 +776,52 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
   const solveUrl = workspace.getAttribute("data-solve-url") ?? "/solve/";
   const hintUrl = workspace.getAttribute("data-hint-url") ?? "/hints/";
+  const importUrl = workspace.getAttribute("data-import-url") ?? "/import/";
+  const shareUrl = workspace.getAttribute("data-share-url") ?? "/share/";
+  const newGameUrl = workspace.getAttribute("data-new-game-url") ?? "/play/new/";
+  const dailySubmitUrl = workspace.getAttribute("data-daily-submit-url") ?? "/daily/submit/";
 
   const presets = readJsonScript<PresetPuzzle[]>(root, "puzzle-presets-data") ?? [];
   const variantButtons = Array.from(
     workspace.querySelectorAll<HTMLButtonElement>("[data-variant-btn]"),
   );
+  const modeButtons = Array.from(workspace.querySelectorAll<HTMLButtonElement>("[data-mode-btn]"));
+  const playControls = workspace.querySelector<HTMLElement>("[data-play-controls]");
+  const playTimerEl = workspace.querySelector<HTMLElement>("[data-play-timer]");
+  const timerPauseBtn = workspace.querySelector<HTMLButtonElement>("[data-timer-pause-btn]");
+  const mistakeModeSelect = workspace.querySelector<HTMLSelectElement>(
+    "[data-mistake-mode-select]",
+  );
+  const autoCleanNotesCheckbox = workspace.querySelector<HTMLInputElement>(
+    "[data-auto-clean-notes]",
+  );
+  const autoCandidatesBtn = workspace.querySelector<HTMLButtonElement>(
+    "[data-auto-candidates-btn]",
+  );
+  const newGameDifficultySelect = workspace.querySelector<HTMLSelectElement>(
+    "[data-new-game-difficulty]",
+  );
+  const newGameBtn = workspace.querySelector<HTMLButtonElement>("[data-new-game-btn]");
+
+  const openImportBtn = workspace.querySelector<HTMLButtonElement>("[data-open-import-btn]");
+  const importModal = workspace.querySelector<HTMLElement>("[data-import-modal]");
+  const importTextarea = workspace.querySelector<HTMLTextAreaElement>("[data-import-textarea]");
+  const importSubmitBtn = workspace.querySelector<HTMLButtonElement>("[data-import-submit-btn]");
+  const importErrorEl = workspace.querySelector<HTMLElement>("[data-import-error]");
+  const closeImportBtn = workspace.querySelector<HTMLButtonElement>("[data-close-import-btn]");
+
+  const exportStringBtn = workspace.querySelector<HTMLButtonElement>("[data-export-string-btn]");
+  const exportJsonBtn = workspace.querySelector<HTMLButtonElement>("[data-export-json-btn]");
+  const shareBtn = workspace.querySelector<HTMLButtonElement>("[data-share-btn]");
+  const shareOutputEl = workspace.querySelector<HTMLElement>("[data-share-output]");
+  const printLinkEl = workspace.querySelector<HTMLAnchorElement>("[data-print-link]");
+
+  const victoryModal = workspace.querySelector<HTMLElement>("[data-victory-modal]");
+  const victoryTimeEl = workspace.querySelector<HTMLElement>("[data-victory-time]");
+  const victoryHintsEl = workspace.querySelector<HTMLElement>("[data-victory-hints]");
+  const victoryMistakesEl = workspace.querySelector<HTMLElement>("[data-victory-mistakes]");
+  const victoryCloseBtn = workspace.querySelector<HTMLButtonElement>("[data-victory-close]");
+
   const presetSelect = workspace.querySelector<HTMLSelectElement>("[data-preset-select]");
   const killerControls = workspace.querySelector<HTMLElement>("[data-killer-controls]");
   const killerCellsCount = workspace.querySelector<HTMLElement>("[data-killer-cells-count]");
@@ -676,6 +860,333 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   let isDisposed = false;
   let pollTimerId: ReturnType<typeof setTimeout> | null = null;
   let pollAbortController: AbortController | null = null;
+
+  // Epic 5 Play Mode & session state
+  const rawInitialMode = workspace.getAttribute("data-initial-mode");
+  let workspaceMode: WorkspaceMode = rawInitialMode === "play" ? "play" : "solver";
+  let activeSlug: string | null = null;
+  let activeSolution81: string | null = null;
+  let activeDailyChallengeId: number | null = null;
+  let elapsedSeconds = 0;
+  let hintsUsed = 0;
+  let mistakesCount = 0;
+  let mistakeMode: MistakeMode =
+    mistakeModeSelect !== null && isMistakeModeValue(mistakeModeSelect.value)
+      ? mistakeModeSelect.value
+      : "conflicts";
+  let autoCleanNotes = autoCleanNotesCheckbox !== null ? autoCleanNotesCheckbox.checked : true;
+  let completed = false;
+  let isTimerPaused = false;
+  let playTimerId: ReturnType<typeof setInterval> | null = null;
+
+  const updateTimerDisplay = (): void => {
+    if (playTimerEl !== null) {
+      playTimerEl.textContent = formatElapsedTime(elapsedSeconds);
+    }
+  };
+
+  const persistPlayProgress = (): void => {
+    if (workspaceMode !== "play" || activeSlug === null || activeSlug.length === 0) {
+      return;
+    }
+    savePlayProgress({
+      slug: activeSlug,
+      values: [...store.values],
+      cornerNotes: store.cornerNotes.map((set) => Array.from(set).sort((a, b) => a - b)),
+      centerNotes: store.centerNotes.map((set) => Array.from(set).sort((a, b) => a - b)),
+      elapsedSeconds,
+      hintsUsed,
+      mistakesCount,
+      mistakeMode,
+      autoCleanNotes,
+      completed,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const stopPlayTimer = (): void => {
+    if (playTimerId !== null) {
+      clearInterval(playTimerId);
+      playTimerId = null;
+    }
+  };
+
+  const startPlayTimer = (): void => {
+    if (
+      playTimerId !== null ||
+      workspaceMode !== "play" ||
+      isTimerPaused ||
+      completed ||
+      isDisposed
+    ) {
+      return;
+    }
+    playTimerId = setInterval(() => {
+      if (isDisposed || workspaceMode !== "play" || isTimerPaused || completed) {
+        stopPlayTimer();
+        return;
+      }
+      elapsedSeconds += 1;
+      updateTimerDisplay();
+      if (elapsedSeconds % 5 === 0) {
+        persistPlayProgress();
+      }
+    }, 1000);
+  };
+
+  const syncPlayControlsUi = (): void => {
+    for (const btn of modeButtons) {
+      const btnMode = btn.getAttribute("data-mode-btn");
+      const active = btnMode === workspaceMode;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.classList.toggle("bg-indigo-600", active);
+      btn.classList.toggle("text-white", active);
+    }
+    if (playControls !== null) {
+      playControls.classList.toggle("hidden", workspaceMode !== "play");
+    }
+    if (timerPauseBtn !== null) {
+      timerPauseBtn.setAttribute("aria-pressed", isTimerPaused ? "true" : "false");
+      timerPauseBtn.textContent = isTimerPaused ? "Resume" : "Pause";
+    }
+    if (mistakeModeSelect !== null) {
+      mistakeModeSelect.value = mistakeMode;
+    }
+    if (autoCleanNotesCheckbox !== null) {
+      autoCleanNotesCheckbox.checked = autoCleanNotes;
+    }
+    updateTimerDisplay();
+  };
+
+  const applyNotesDiffToStore = (
+    targetCorner: readonly ReadonlySet<number>[],
+    targetCenter: readonly ReadonlySet<number>[],
+  ): void => {
+    const prevSelection = store.selectedCells;
+    const prevActive = store.activeCell;
+    const prevMode = store.pencilMode;
+
+    for (let d = 1; d <= BOARD_SIZE; d += 1) {
+      const cornerToAdd: number[] = [];
+      const cornerToRemove: number[] = [];
+      const centerToAdd: number[] = [];
+      const centerToRemove: number[] = [];
+
+      for (let idx = 0; idx < CELL_COUNT; idx += 1) {
+        if ((store.values[idx] ?? 0) !== 0 || store.origins[idx] === "given") {
+          continue;
+        }
+        const curCornerHas = store.cornerNotes[idx]?.has(d) === true;
+        const wantCornerHas = targetCorner[idx]?.has(d) === true;
+        if (wantCornerHas && !curCornerHas) {
+          cornerToAdd.push(idx);
+        } else if (!wantCornerHas && curCornerHas) {
+          cornerToRemove.push(idx);
+        }
+
+        const curCenterHas = store.centerNotes[idx]?.has(d) === true;
+        const wantCenterHas = targetCenter[idx]?.has(d) === true;
+        if (wantCenterHas && !curCenterHas) {
+          centerToAdd.push(idx);
+        } else if (!wantCenterHas && curCenterHas) {
+          centerToRemove.push(idx);
+        }
+      }
+
+      if (cornerToAdd.length > 0) {
+        setStorePencilMode(store, "corner");
+        store.selectRange(cornerToAdd);
+        store.enterDigit(d);
+      }
+      if (cornerToRemove.length > 0) {
+        setStorePencilMode(store, "corner");
+        store.selectRange(cornerToRemove);
+        store.enterDigit(d);
+      }
+      if (centerToAdd.length > 0) {
+        setStorePencilMode(store, "center");
+        store.selectRange(centerToAdd);
+        store.enterDigit(d);
+      }
+      if (centerToRemove.length > 0) {
+        setStorePencilMode(store, "center");
+        store.selectRange(centerToRemove);
+        store.enterDigit(d);
+      }
+    }
+
+    setStorePencilMode(store, prevMode);
+    if (prevSelection.size > 1) {
+      store.selectRange(prevSelection);
+    }
+    store.selectCell(prevActive, prevSelection.size > 1);
+  };
+
+  const triggerVictoryIfSolved = (): void => {
+    if (workspaceMode !== "play" || completed) {
+      return;
+    }
+    if (!isVictoryState(store.values, activeSolution81, store.cages, store.variant)) {
+      return;
+    }
+
+    completed = true;
+    stopPlayTimer();
+    persistPlayProgress();
+
+    if (victoryTimeEl !== null) {
+      victoryTimeEl.textContent = formatElapsedTime(elapsedSeconds);
+    }
+    if (victoryHintsEl !== null) {
+      victoryHintsEl.textContent = String(hintsUsed);
+    }
+    if (victoryMistakesEl !== null) {
+      victoryMistakesEl.textContent = String(mistakesCount);
+    }
+    victoryModal?.classList.remove("hidden");
+
+    if (activeDailyChallengeId !== null) {
+      const challengeId = activeDailyChallengeId;
+      void (async (): Promise<void> => {
+        try {
+          const result = await postJson<DailySubmitResponseJson>(
+            dailySubmitUrl,
+            {
+              daily_challenge_id: challengeId,
+              grid: store.values.join(""),
+              elapsed_seconds: elapsedSeconds,
+              hints_used: hintsUsed,
+              mistakes_count: mistakesCount,
+            },
+            root,
+          );
+          if (isDisposed) {
+            return;
+          }
+          if (result.ok && result.data?.verified === true) {
+            const streak = result.data.current_streak ?? 1;
+            showToast(
+              `Daily challenge verified! Current streak: ${String(streak)} day${streak === 1 ? "" : "s"}.`,
+              "success",
+              root,
+            );
+          } else {
+            showToast("Could not verify daily challenge submission.", "error", root);
+          }
+        } catch {
+          if (!isDisposed) {
+            showToast("Network error while submitting daily challenge.", "error", root);
+          }
+        }
+      })();
+    }
+  };
+
+  const enterUserDigit = (digit: number): void => {
+    const wasPencilNone = store.pencilMode === "none";
+    const targetCells = Array.from(store.selectedCells).filter(
+      (idx) => store.origins[idx] !== "given",
+    );
+
+    store.enterDigit(digit);
+
+    if (workspaceMode !== "play") {
+      return;
+    }
+
+    if (wasPencilNone && targetCells.length > 0) {
+      if (autoCleanNotes) {
+        let nextCorner: readonly ReadonlySet<number>[] = store.cornerNotes;
+        let nextCenter: readonly ReadonlySet<number>[] = store.centerNotes;
+        for (const idx of targetCells) {
+          const pruned = prunePeerPencilMarks(idx, digit, store.cages, nextCorner, nextCenter);
+          nextCorner = pruned.cornerNotes;
+          nextCenter = pruned.centerNotes;
+        }
+        applyNotesDiffToStore(nextCorner, nextCenter);
+      }
+
+      if (mistakeMode !== "off") {
+        for (const idx of targetCells) {
+          if (isEntryMistake(idx, digit, store.values, store.cages, activeSolution81, mistakeMode)) {
+            mistakesCount += 1;
+          }
+        }
+      }
+
+      triggerVictoryIfSolved();
+    }
+
+    persistPlayProgress();
+  };
+
+  const updateShareAndPrintLinks = (sharePath: string | null, printPath: string | null): void => {
+    if (shareOutputEl !== null && sharePath !== null && sharePath.length > 0) {
+      if (shareOutputEl instanceof HTMLInputElement) {
+        shareOutputEl.value = sharePath;
+      } else {
+        shareOutputEl.textContent = sharePath;
+      }
+      shareOutputEl.classList.remove("hidden");
+    }
+    if (printLinkEl !== null && printPath !== null && printPath.length > 0) {
+      printLinkEl.href = printPath;
+      printLinkEl.classList.remove("hidden");
+    }
+  };
+
+  const loadPuzzlePayload = (
+    payload: InitialPuzzlePayload,
+    options?: { readonly restoreSaved?: boolean },
+  ): void => {
+    store.loadPreset({
+      id: payload.slug ?? "puzzle",
+      name: payload.slug ?? "Puzzle",
+      variant: payload.variant,
+      difficulty: payload.difficulty ?? "medium",
+      grid: payload.grid,
+      cages: payload.cages ?? [],
+    });
+
+    activeSlug = payload.slug ?? null;
+    activeSolution81 = payload.solution ?? null;
+    activeDailyChallengeId = payload.daily_challenge_id ?? null;
+    elapsedSeconds = 0;
+    hintsUsed = 0;
+    mistakesCount = 0;
+    completed = false;
+    isTimerPaused = false;
+    victoryModal?.classList.add("hidden");
+
+    updateShareAndPrintLinks(payload.share_url ?? null, payload.print_url ?? null);
+
+    if (options?.restoreSaved === true && activeSlug !== null && activeSlug.length > 0) {
+      const saved = loadPlayProgress(activeSlug);
+      if (saved !== null) {
+        setStorePencilMode(store, "none");
+        for (let idx = 0; idx < CELL_COUNT; idx += 1) {
+          const savedDigit = saved.values[idx] ?? 0;
+          if (savedDigit >= 1 && savedDigit <= BOARD_SIZE && store.origins[idx] !== "given") {
+            store.selectCell(idx);
+            store.enterDigit(savedDigit);
+          }
+        }
+        const savedCorner = saved.cornerNotes.map((arr) => new Set<number>(arr));
+        const savedCenter = saved.centerNotes.map((arr) => new Set<number>(arr));
+        applyNotesDiffToStore(savedCorner, savedCenter);
+        store.selectCell(0);
+
+        elapsedSeconds = saved.elapsedSeconds;
+        hintsUsed = saved.hintsUsed;
+        mistakesCount = saved.mistakesCount;
+        mistakeMode = saved.mistakeMode;
+        autoCleanNotes = saved.autoCleanNotes;
+        completed = saved.completed;
+      }
+    }
+
+    syncPlayControlsUi();
+  };
 
   const cancelActivePoll = (): void => {
     if (pollTimerId !== null) {
@@ -776,7 +1287,16 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       cellEl.classList.toggle("cell-active", isActive);
       cellEl.classList.toggle("cell-peer", isPeer);
       cellEl.classList.toggle("cell-same-digit", isSameDigit);
+      const isMistake =
+        workspaceMode === "play" &&
+        mistakeMode !== "off" &&
+        walkthroughSnapshot === null &&
+        origin === "user" &&
+        value !== 0 &&
+        isEntryMistake(idx, value, store.values, store.cages, activeSolution81, mistakeMode);
+
       cellEl.classList.toggle("cell-conflict", conflicts.has(idx));
+      cellEl.classList.toggle("cell-mistake", isMistake);
       cellEl.classList.toggle("cell-given", origin === "given");
       cellEl.classList.toggle("cell-user", origin === "user");
       cellEl.classList.toggle(
@@ -1051,6 +1571,8 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         activeHintStep = null;
         applyBtn.disabled = true;
         applyBtn.textContent = "Hint Applied";
+        triggerVictoryIfSolved();
+        persistPlayProgress();
         render();
       });
     }
@@ -1212,6 +1734,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       } else {
         store.undo();
       }
+      persistPlayProgress();
       return;
     }
 
@@ -1219,6 +1742,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       event.preventDefault();
       clearStepOverlays();
       store.redo();
+      persistPlayProgress();
       return;
     }
 
@@ -1254,7 +1778,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     if (key >= "1" && key <= "9") {
       event.preventDefault();
       clearStepOverlays();
-      store.enterDigit(Number(key));
+      enterUserDigit(Number(key));
       return;
     }
 
@@ -1262,6 +1786,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       event.preventDefault();
       clearStepOverlays();
       store.clearSelected();
+      persistPlayProgress();
       return;
     }
 
@@ -1296,6 +1821,16 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       cancelActivePoll();
       clearStepOverlays();
       store.loadPreset(preset);
+      activeSlug = preset.id;
+      activeSolution81 = null;
+      activeDailyChallengeId = null;
+      elapsedSeconds = 0;
+      hintsUsed = 0;
+      mistakesCount = 0;
+      completed = false;
+      isTimerPaused = false;
+      victoryModal?.classList.add("hidden");
+      syncPlayControlsUi();
       showToast(`Loaded "${preset.name}".`, "info", root);
     }
   };
@@ -1348,13 +1883,14 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     const digit = Number(btn.getAttribute("data-digit-key"));
     if (Number.isInteger(digit) && digit >= 1 && digit <= BOARD_SIZE) {
       clearStepOverlays();
-      store.enterDigit(digit);
+      enterUserDigit(digit);
     }
   };
 
   const handleClearKeyClick = (): void => {
     clearStepOverlays();
     store.clearSelected();
+    persistPlayProgress();
   };
 
   const handlePencilToggleClick = (): void => {
@@ -1364,17 +1900,20 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   const handleUndoClick = (): void => {
     clearStepOverlays();
     store.undo();
+    persistPlayProgress();
   };
 
   const handleRedoClick = (): void => {
     clearStepOverlays();
     store.redo();
+    persistPlayProgress();
   };
 
   const handleClearBoardClick = (): void => {
     cancelActivePoll();
     clearStepOverlays();
     store.clearBoard();
+    persistPlayProgress();
   };
 
   const handleSolveClick = (): void => {
@@ -1425,6 +1964,10 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       return;
     }
     clearStepOverlays();
+    if (workspaceMode === "play" && hintMode === "next") {
+      hintsUsed += 1;
+      persistPlayProgress();
+    }
     triggerBtn.setAttribute("aria-busy", "true");
     triggerBtn.disabled = true;
 
@@ -1473,17 +2016,320 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     handleHintRequest("walkthrough");
   };
 
+  // --- Epic 5 Play Mode, Import/Export, Share, and New Game Handlers ---
+
+  const handleModeClick = (event: Event): void => {
+    const btn = event.currentTarget;
+    if (!(btn instanceof HTMLButtonElement)) {
+      return;
+    }
+    const nextMode = btn.getAttribute("data-mode-btn");
+    if (nextMode !== "solver" && nextMode !== "play") {
+      return;
+    }
+    if (workspaceMode === nextMode) {
+      return;
+    }
+    workspaceMode = nextMode;
+    if (workspaceMode === "play") {
+      startPlayTimer();
+    } else {
+      stopPlayTimer();
+    }
+    syncPlayControlsUi();
+    render();
+  };
+
+  const handleTimerPauseClick = (): void => {
+    if (workspaceMode !== "play" || completed) {
+      return;
+    }
+    isTimerPaused = !isTimerPaused;
+    if (isTimerPaused) {
+      stopPlayTimer();
+      persistPlayProgress();
+    } else {
+      startPlayTimer();
+    }
+    syncPlayControlsUi();
+  };
+
+  const handleVisibilityChange = (): void => {
+    if (root.hidden && workspaceMode === "play" && !isTimerPaused && !completed) {
+      isTimerPaused = true;
+      stopPlayTimer();
+      syncPlayControlsUi();
+      persistPlayProgress();
+    }
+  };
+
+  const handleMistakeModeChange = (): void => {
+    if (mistakeModeSelect === null || !isMistakeModeValue(mistakeModeSelect.value)) {
+      return;
+    }
+    mistakeMode = mistakeModeSelect.value;
+    persistPlayProgress();
+    render();
+  };
+
+  const handleAutoCleanChange = (): void => {
+    if (autoCleanNotesCheckbox === null) {
+      return;
+    }
+    autoCleanNotes = autoCleanNotesCheckbox.checked;
+    persistPlayProgress();
+  };
+
+  const handleAutoCandidatesClick = (): void => {
+    const candidates = computeAutoCandidates(store.values, store.cages, store.variant);
+    const targetCorner: Set<number>[] = Array.from({ length: CELL_COUNT }, (_, idx) => {
+      const cellCands = candidates.get(idx);
+      return cellCands !== undefined ? new Set<number>(cellCands) : new Set<number>();
+    });
+    applyNotesDiffToStore(targetCorner, store.centerNotes);
+    persistPlayProgress();
+    showToast("Auto-candidates filled into corner notes.", "info", root);
+  };
+
+  const handleNewGameClick = (): void => {
+    if (newGameBtn === null) {
+      return;
+    }
+    const difficulty = newGameDifficultySelect?.value ?? "medium";
+    const variant = store.variant;
+    newGameBtn.setAttribute("aria-busy", "true");
+    newGameBtn.disabled = true;
+
+    void (async (): Promise<void> => {
+      try {
+        const result = await postJson<InitialPuzzlePayload>(
+          newGameUrl,
+          { variant, difficulty },
+          root,
+        );
+        if (isDisposed) {
+          return;
+        }
+        if (result.ok && result.data !== null && typeof result.data.grid === "string") {
+          cancelActivePoll();
+          clearStepOverlays();
+          workspaceMode = "play";
+          loadPuzzlePayload(result.data, { restoreSaved: false });
+          startPlayTimer();
+          persistPlayProgress();
+          showToast(`Started new ${variant} (${difficulty}) puzzle.`, "success", root);
+        } else {
+          showToast(`Could not load new puzzle (${String(result.status)}).`, "error", root);
+        }
+      } catch {
+        if (!isDisposed) {
+          showToast("Network error while fetching a new puzzle.", "error", root);
+        }
+      } finally {
+        if (!isDisposed) {
+          newGameBtn.removeAttribute("aria-busy");
+          newGameBtn.disabled = false;
+        }
+      }
+    })();
+  };
+
+  const handleOpenImportClick = (): void => {
+    if (importErrorEl !== null) {
+      importErrorEl.textContent = "";
+      importErrorEl.classList.add("hidden");
+    }
+    importModal?.classList.remove("hidden");
+    importTextarea?.focus();
+  };
+
+  const handleCloseImportClick = (): void => {
+    importModal?.classList.add("hidden");
+  };
+
+  const handleImportSubmitClick = (): void => {
+    if (importSubmitBtn === null) {
+      return;
+    }
+    const raw = importTextarea?.value ?? "";
+    importSubmitBtn.setAttribute("aria-busy", "true");
+    importSubmitBtn.disabled = true;
+
+    void (async (): Promise<void> => {
+      try {
+        const result = await postJson<ImportResponseJson>(importUrl, { raw }, root);
+        if (isDisposed) {
+          return;
+        }
+        if (
+          result.ok &&
+          result.data !== null &&
+          (result.data.variant === "classic" || result.data.variant === "killer") &&
+          typeof result.data.grid === "string"
+        ) {
+          cancelActivePoll();
+          clearStepOverlays();
+          loadPuzzlePayload({
+            variant: result.data.variant,
+            grid: result.data.grid,
+            cages: result.data.cages ?? [],
+          });
+          importModal?.classList.add("hidden");
+          if (importErrorEl !== null) {
+            importErrorEl.textContent = "";
+            importErrorEl.classList.add("hidden");
+          }
+          showToast("Puzzle imported successfully.", "success", root);
+        } else {
+          const detail =
+            result.data?.details !== undefined && result.data.details.length > 0
+              ? result.data.details.join(" ")
+              : result.status === 413
+                ? "Import payload exceeds the 64 KiB size limit."
+                : "Invalid puzzle format. Please check your input.";
+          if (importErrorEl !== null) {
+            importErrorEl.textContent = detail;
+            importErrorEl.classList.remove("hidden");
+          }
+          showToast(detail, "error", root);
+        }
+      } catch {
+        if (!isDisposed) {
+          const msg = "Network error while importing puzzle.";
+          if (importErrorEl !== null) {
+            importErrorEl.textContent = msg;
+            importErrorEl.classList.remove("hidden");
+          }
+          showToast(msg, "error", root);
+        }
+      } finally {
+        if (!isDisposed) {
+          importSubmitBtn.removeAttribute("aria-busy");
+          importSubmitBtn.disabled = false;
+        }
+      }
+    })();
+  };
+
+  const handleExportStringClick = (): void => {
+    const gridString = store.values.join("");
+    void (async (): Promise<void> => {
+      const copied = await copyTextToClipboard(gridString);
+      if (!isDisposed) {
+        showToast(
+          copied
+            ? "Copied 81-character puzzle string to clipboard."
+            : `Exported puzzle string: ${gridString}`,
+          copied ? "success" : "info",
+          root,
+        );
+      }
+    })();
+  };
+
+  const handleExportJsonClick = (): void => {
+    const jsonText = JSON.stringify(store.toPayload(), null, 2);
+    void (async (): Promise<void> => {
+      const copied = await copyTextToClipboard(jsonText);
+      if (!isDisposed) {
+        showToast(
+          copied ? "Copied puzzle JSON to clipboard." : "Puzzle JSON ready for export.",
+          copied ? "success" : "info",
+          root,
+        );
+      }
+    })();
+  };
+
+  const handleShareClick = (): void => {
+    if (shareBtn === null) {
+      return;
+    }
+    shareBtn.setAttribute("aria-busy", "true");
+    shareBtn.disabled = true;
+
+    void (async (): Promise<void> => {
+      try {
+        const result = await postJson<ShareResponseJson>(shareUrl, store.toPayload(), root);
+        if (isDisposed) {
+          return;
+        }
+        if (result.ok && result.data !== null && typeof result.data.share_url === "string") {
+          const sharePath = result.data.share_url;
+          const printPath = typeof result.data.print_url === "string" ? result.data.print_url : null;
+          if (typeof result.data.slug === "string" && result.data.slug.length > 0) {
+            activeSlug = result.data.slug;
+          }
+          updateShareAndPrintLinks(sharePath, printPath);
+
+          let fullUrl = sharePath;
+          try {
+            const baseHref =
+              typeof root.location?.href === "string" && root.location.href.length > 0
+                ? root.location.href
+                : "http://localhost:8000";
+            fullUrl = new URL(sharePath, baseHref).toString();
+          } catch {
+            fullUrl = sharePath;
+          }
+
+          const copied = await copyTextToClipboard(fullUrl);
+          if (!isDisposed) {
+            showToast(
+              copied ? "Share permalink copied to clipboard!" : `Share link ready: ${sharePath}`,
+              "success",
+              root,
+            );
+          }
+        } else {
+          showToast(`Could not create share link (${String(result.status)}).`, "error", root);
+        }
+      } catch {
+        if (!isDisposed) {
+          showToast("Network error while creating share link.", "error", root);
+        }
+      } finally {
+        if (!isDisposed) {
+          shareBtn.removeAttribute("aria-busy");
+          shareBtn.disabled = false;
+        }
+      }
+    })();
+  };
+
+  const handleVictoryCloseClick = (): void => {
+    victoryModal?.classList.add("hidden");
+  };
+
   // Attach listeners
   gridEl.addEventListener("pointerdown", handleGridPointerDown);
   gridEl.addEventListener("pointermove", handleGridPointerMove);
   gridEl.addEventListener("pointerover", handleGridPointerOver);
   root.addEventListener("pointerup", handlePointerEnd);
   root.addEventListener("pointercancel", handlePointerEnd);
+  root.addEventListener("visibilitychange", handleVisibilityChange);
   workspace.addEventListener("keydown", handleKeyDown);
 
   for (const btn of variantButtons) {
     btn.addEventListener("click", handleVariantClick);
   }
+  for (const btn of modeButtons) {
+    btn.addEventListener("click", handleModeClick);
+  }
+  timerPauseBtn?.addEventListener("click", handleTimerPauseClick);
+  mistakeModeSelect?.addEventListener("change", handleMistakeModeChange);
+  autoCleanNotesCheckbox?.addEventListener("change", handleAutoCleanChange);
+  autoCandidatesBtn?.addEventListener("click", handleAutoCandidatesClick);
+  newGameBtn?.addEventListener("click", handleNewGameClick);
+
+  openImportBtn?.addEventListener("click", handleOpenImportClick);
+  closeImportBtn?.addEventListener("click", handleCloseImportClick);
+  importSubmitBtn?.addEventListener("click", handleImportSubmitClick);
+  exportStringBtn?.addEventListener("click", handleExportStringClick);
+  exportJsonBtn?.addEventListener("click", handleExportJsonClick);
+  shareBtn?.addEventListener("click", handleShareClick);
+  victoryCloseBtn?.addEventListener("click", handleVictoryCloseClick);
+
   presetSelect?.addEventListener("change", handlePresetChange);
   createCageBtn?.addEventListener("click", handleCreateCage);
   deleteCageBtn?.addEventListener("click", handleDeleteCage);
@@ -1503,11 +2349,25 @@ export function initSudokuWorkspace(root: Document = document): () => void {
   walkthroughBtn?.addEventListener("click", handleWalkthroughClick);
 
   const unsubscribeStore = store.subscribe(render);
+
+  // Hydrate optional server-embedded initial puzzle payload & restore saved Play progress
+  const initialPuzzle = readJsonScript<InitialPuzzlePayload>(root, "initial-puzzle-data");
+  if (initialPuzzle !== null && typeof initialPuzzle.grid === "string") {
+    loadPuzzlePayload(initialPuzzle, { restoreSaved: workspaceMode === "play" });
+  } else {
+    syncPlayControlsUi();
+  }
+
+  if (workspaceMode === "play" && !completed) {
+    startPlayTimer();
+  }
+
   render();
 
   return (): void => {
     isDisposed = true;
     cancelActivePoll();
+    stopPlayTimer();
     unsubscribeStore();
     cleanupDrawer?.();
 
@@ -1516,11 +2376,29 @@ export function initSudokuWorkspace(root: Document = document): () => void {
     gridEl.removeEventListener("pointerover", handleGridPointerOver);
     root.removeEventListener("pointerup", handlePointerEnd);
     root.removeEventListener("pointercancel", handlePointerEnd);
+    root.removeEventListener("visibilitychange", handleVisibilityChange);
     workspace.removeEventListener("keydown", handleKeyDown);
 
     for (const btn of variantButtons) {
       btn.removeEventListener("click", handleVariantClick);
     }
+    for (const btn of modeButtons) {
+      btn.removeEventListener("click", handleModeClick);
+    }
+    timerPauseBtn?.removeEventListener("click", handleTimerPauseClick);
+    mistakeModeSelect?.removeEventListener("change", handleMistakeModeChange);
+    autoCleanNotesCheckbox?.removeEventListener("change", handleAutoCleanChange);
+    autoCandidatesBtn?.removeEventListener("click", handleAutoCandidatesClick);
+    newGameBtn?.removeEventListener("click", handleNewGameClick);
+
+    openImportBtn?.removeEventListener("click", handleOpenImportClick);
+    closeImportBtn?.removeEventListener("click", handleCloseImportClick);
+    importSubmitBtn?.removeEventListener("click", handleImportSubmitClick);
+    exportStringBtn?.removeEventListener("click", handleExportStringClick);
+    exportJsonBtn?.removeEventListener("click", handleExportJsonClick);
+    shareBtn?.removeEventListener("click", handleShareClick);
+    victoryCloseBtn?.removeEventListener("click", handleVictoryCloseClick);
+
     presetSelect?.removeEventListener("change", handlePresetChange);
     createCageBtn?.removeEventListener("click", handleCreateCage);
     deleteCageBtn?.removeEventListener("click", handleDeleteCage);

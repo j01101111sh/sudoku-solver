@@ -10,5 +10,6 @@ urlpatterns = [
     path("healthz/", healthz, name="healthz"),
     path("readyz/", readyz, name="readyz"),
     path("csp-report/", csp_report, name="csp_report"),
+    path("account/", include("accounts.urls")),
     path("", include("puzzles.urls")),
 ]

@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+
+{% block title %}My Account · Sudoku &amp; Killer Sudoku Solver{% endblock %}
+
+{% block content %}
+  <section class="mx-auto max-w-5xl space-y-8">
+    <header class="flex flex-wrap items-center justify-between gap-4">
+      <div class="space-y-1">
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+          Welcome, {{ request.user.username }}
+        </h1>
+        <p class="text-sm text-slate-600 dark:text-slate-300">
+          Manage your saved Sudoku library, created puzzles, and personal solve statistics.
+        </p>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <a
+          href="{% url 'puzzles:workspace' %}"
+          class="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          Open Solver
+        </a>
+        <form method="post" action="{% url 'accounts:logout' %}">
+          {% csrf_token %}
+          <button
+            type="submit"
+            class="rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/60"
+          >
+            Sign Out
+          </button>
+        </form>
+      </div>
+    </header>
+
+    <div id="account-stats-container" data-account-stats aria-live="polite">
+      {% partialdef stats_panel inline %}
+        <div
+          data-stats-panel
+          class="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <h2 class="text-lg font-semibold text-slate-900 dark:text-white">
+            Personal Statistics &amp; Daily Streaks
+          </h2>
+
+          <dl class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+              <dt class="text-xs font-medium text-slate-500 dark:text-slate-400">Current Streak</dt>
+              <dd data-current-streak class="mt-1 font-mono text-2xl font-bold text-indigo-600 dark:text-indigo-400">
+                {{ current_streak }}d
+              </dd>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+              <dt class="text-xs font-medium text-slate-500 dark:text-slate-400">Longest Streak</dt>
+              <dd data-longest-streak class="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-white">
+                {{ longest_streak }}d
+              </dd>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+              <dt class="text-xs font-medium text-slate-500 dark:text-slate-400">Completed Solves</dt>
+              <dd data-total-attempts class="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-white">
+                {{ total_attempts }}
+              </dd>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+              <dt class="text-xs font-medium text-slate-500 dark:text-slate-400">Avg Solve Time</dt>
+              <dd data-overall-avg class="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-white">
+                {{ overall_avg_seconds }}s
+              </dd>
+            </div>
+          </dl>
+
+          {% if stats_by_group %}
+            <div class="overflow-x-auto">
+              <table class="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-slate-800">
+                <thead>
+                  <tr class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    <th class="py-2 pr-4">Variant</th>
+                    <th class="py-2 pr-4">Difficulty</th>
+                    <th class="py-2 pr-4">Solves</th>
+                    <th class="py-2 pr-4">Avg Time (s)</th>
+                    <th class="py-2">Best Time (s)</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                  {% for row in stats_by_group %}
+                    <tr data-stats-row>
+                      <td class="py-2 pr-4 font-medium text-slate-900 dark:text-slate-100">{{ row.variant_label }}</td>
+                      <td class="py-2 pr-4 text-slate-600 dark:text-slate-300">{{ row.difficulty_label }}</td>
+                      <td class="py-2 pr-4 font-mono text-slate-700 dark:text-slate-200">{{ row.attempt_count }}</td>
+                      <td class="py-2 pr-4 font-mono text-slate-700 dark:text-slate-200">{{ row.avg_elapsed_seconds }}</td>
+                      <td class="py-2 font-mono text-slate-700 dark:text-slate-200">{{ row.best_elapsed_seconds }}</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <p data-stats-empty class="text-sm text-slate-600 dark:text-slate-300">
+              Complete a puzzle or daily challenge to start tracking personal solve statistics.
+            </p>
+          {% endif %}
+        </div>
+      {% endpartialdef %}
+    </div>
+
+    <div id="saved-library-container" data-saved-library-container aria-live="polite">
+      {% partialdef saved_library inline %}
+        <div
+          data-saved-library
+          class="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-lg font-semibold text-slate-900 dark:text-white">
+              Saved Puzzle Library
+            </h2>
+            <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+              {{ saved_puzzles|length }} saved
+            </span>
+          </div>
+
+          {% if saved_puzzles %}
+            <ul class="divide-y divide-slate-100 dark:divide-slate-800">
+              {% for saved in saved_puzzles %}
+                <li data-saved-item class="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div class="space-y-0.5">
+                    <p class="text-sm font-semibold text-slate-900 dark:text-white">
+                      {% if saved.title %}{{ saved.title }}{% else %}Puzzle {{ saved.puzzle.slug }}{% endif %}
+                    </p>
+                    <p class="font-mono text-xs text-slate-500 dark:text-slate-400">
+                      {{ saved.puzzle.get_variant_display }}
+                      {% if saved.puzzle.difficulty_tier %} · {{ saved.puzzle.get_difficulty_tier_display }}{% endif %}
+                      · {{ saved.puzzle.slug }}
+                    </p>
+                  </div>
+
+                  <form method="post" action="{% url 'accounts:delete_saved_puzzle' saved.pk %}">
+                    {% csrf_token %}
+                    <button
+                      type="submit"
+                      class="rounded-md border border-rose-300 bg-white px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-950 dark:text-rose-300 dark:hover:bg-rose-950/60"
+                    >
+                      Remove
+                    </button>
+                  </form>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p data-saved-empty class="text-sm text-slate-600 dark:text-slate-300">
+              You have not bookmarked any puzzles yet.
+            </p>
+          {% endif %}
+        </div>
+      {% endpartialdef %}
+    </div>
+
+    <div class="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-lg font-semibold text-slate-900 dark:text-white">
+          Created Puzzles
+        </h2>
+        <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+          {{ created_puzzles|length }} created
+        </span>
+      </div>
+
+      {% if created_puzzles %}
+        <ul class="divide-y divide-slate-100 dark:divide-slate-800">
+          {% for puzzle in created_puzzles %}
+            <li class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+              <span class="font-mono text-slate-800 dark:text-slate-200">{{ puzzle.slug }}</span>
+              <span class="text-xs text-slate-500 dark:text-slate-400">
+                {{ puzzle.get_variant_display }}
+                {% if puzzle.difficulty_tier %} · {{ puzzle.get_difficulty_tier_display }}{% endif %}
+              </span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="text-sm text-slate-600 dark:text-slate-300">
+          Puzzles you submit while signed in will appear here.
+        </p>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

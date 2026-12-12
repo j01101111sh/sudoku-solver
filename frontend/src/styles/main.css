@@ -292,4 +292,145 @@
     text-decoration: line-through;
     opacity: 0.45;
   }
+
+  /* Play Mode Mistake Highlighting */
+  .cell-mistake {
+    color: rgb(220 38 38);
+    outline: 2px solid rgb(220 38 38);
+    outline-offset: -2px;
+    background-color: rgb(254 226 226 / 0.85);
+  }
+
+  :where(.dark, .dark *) .cell-mistake {
+    color: rgb(252 165 165);
+    outline-color: rgb(248 113 113);
+    background-color: rgb(127 29 29 / 0.65);
+  }
+
+  /* Victory Modal (reduced-motion safe) */
+  [data-victory-modal] {
+    animation: victory-fade-in 220ms ease-out;
+  }
+
+  @keyframes victory-fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-victory-modal] {
+      animation: none;
+    }
+  }
 }
+
+/* Crisp Print Layout for Puzzle Permalink & Print View */
+@page {
+  margin: 12mm;
+}
+
+.print-page-break {
+  break-before: page;
+  page-break-before: always;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  header,
+  footer,
+  nav,
+  [data-no-print],
+  [data-play-controls],
+  [data-killer-controls],
+  [data-combination-drawer],
+  [data-import-modal],
+  [data-victory-modal],
+  #toast-region {
+    display: none !important;
+  }
+
+  [data-sudoku-grid],
+  .print-sudoku-grid {
+    width: 100%;
+    max-width: 165mm;
+    margin: 0 auto;
+    border: 2.5px solid #000000 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  .sudoku-cell {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border-color: #64748b !important;
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  .box-border-right {
+    border-right: 2.5px solid #000000 !important;
+  }
+
+  .box-border-bottom {
+    border-bottom: 2.5px solid #000000 !important;
+  }
+
+  .cage-tint-0,
+  .cage-tint-1,
+  .cage-tint-2,
+  .cage-tint-3,
+  .cage-tint-4,
+  .cell-selected,
+  .cell-peer,
+  .cell-same-digit,
+  .cell-conflict,
+  .cell-mistake {
+    background: #ffffff !important;
+    outline: none !important;
+  }
+
+  .cage-border-top {
+    border-top: 1.5px dashed #1e293b !important;
+  }
+
+  .cage-border-right {
+    border-right: 1.5px dashed #1e293b !important;
+  }
+
+  .cage-border-bottom {
+    border-bottom: 1.5px dashed #1e293b !important;
+  }
+
+  .cage-border-left {
+    border-left: 1.5px dashed #1e293b !important;
+  }
+
+  .cage-sum-badge {
+    color: #000000 !important;
+    background-color: #ffffff !important;
+    font-weight: 800;
+    font-size: 9pt;
+    padding: 0 2px;
+  }
+
+  .cell-given,
+  .cell-user,
+  .cell-solved {
+    color: #000000 !important;
+  }
+}
+

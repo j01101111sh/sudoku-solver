@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+
+{% block title %}Daily Sudoku Challenges · Sudoku &amp; Killer Sudoku Solver{% endblock %}
+
+{% block content %}
+  <section class="mx-auto max-w-5xl space-y-8">
+    <header class="flex flex-wrap items-end justify-between gap-4">
+      <div class="space-y-1">
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+          Daily Sudoku Challenges
+        </h1>
+        <p class="text-sm text-slate-600 dark:text-slate-300">
+          Fresh Classic and Killer Sudoku puzzles every UTC day ({{ today_iso }}).
+        </p>
+      </div>
+
+      <dl class="flex items-center gap-4">
+        <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <dt class="text-xs font-medium text-slate-500 dark:text-slate-400">Current Streak</dt>
+          <dd data-daily-current-streak class="font-mono text-xl font-bold text-indigo-600 dark:text-indigo-400">
+            {{ current_streak }}d
+          </dd>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <dt class="text-xs font-medium text-slate-500 dark:text-slate-400">Longest Streak</dt>
+          <dd data-daily-longest-streak class="font-mono text-xl font-bold text-slate-900 dark:text-white">
+            {{ longest_streak }}d
+          </dd>
+        </div>
+      </dl>
+    </header>
+
+    <section aria-label="Today's challenges" class="space-y-4">
+      <h2 class="text-lg font-semibold text-slate-900 dark:text-white">
+        Today ({{ today_iso }})
+      </h2>
+
+      {% if today_challenges %}
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {% for challenge in today_challenges %}
+            <article
+              data-daily-card="{{ challenge.variant }}"
+              class="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+            >
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+                    {{ challenge.get_variant_display }}
+                  </span>
+                  {% if challenge.pk in completed_challenge_ids %}
+                    <span
+                      data-daily-completed-badge
+                      class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+                    >
+                      Completed
+                    </span>
+                  {% endif %}
+                </div>
+                <h3 class="text-base font-semibold text-slate-900 dark:text-white">
+                  Daily {{ challenge.get_variant_display }} Sudoku
+                </h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                  Difficulty:
+                  {% if challenge.puzzle.difficulty_tier %}
+                    {{ challenge.puzzle.get_difficulty_tier_display }}
+                  {% else %}
+                    Standard
+                  {% endif %}
+                </p>
+              </div>
+
+              <a
+                href="{% url 'puzzles:daily_play' challenge.challenge_date|date:'Y-m-d' challenge.variant %}"
+                class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+              >
+                {% if challenge.pk in completed_challenge_ids %}Replay Challenge{% else %}Play Today's {{ challenge.get_variant_display }}{% endif %}
+              </a>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+          Today's daily challenges have not been published yet. Check back soon or explore the archive below.
+        </div>
+      {% endif %}
+    </section>
+
+    <div id="daily-archive-container" aria-live="polite">
+      {% partialdef daily_archive inline %}
+        <section
+          data-daily-archive
+          class="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-lg font-semibold text-slate-900 dark:text-white">
+              Challenge Archive
+            </h2>
+            <span class="font-mono text-xs text-slate-500 dark:text-slate-400">
+              {{ archive_challenges|length }} available
+            </span>
+          </div>
+
+          {% if archive_challenges %}
+            <ul class="divide-y divide-slate-100 dark:divide-slate-800">
+              {% for challenge in archive_challenges %}
+                <li data-archive-item class="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div class="flex items-center gap-3">
+                    <span class="font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                      {{ challenge.challenge_date|date:"Y-m-d" }}
+                    </span>
+                    <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      {{ challenge.get_variant_display }}
+                    </span>
+                    {% if challenge.pk in completed_challenge_ids %}
+                      <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                        Solved
+                      </span>
+                    {% endif %}
+                  </div>
+                  <a
+                    href="{% url 'puzzles:daily_play' challenge.challenge_date|date:'Y-m-d' challenge.variant %}"
+                    class="rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    Play
+                  </a>
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="text-sm text-slate-600 dark:text-slate-300">
+              No archived daily challenges are available yet.
+            </p>
+          {% endif %}
+        </section>
+      {% endpartialdef %}
+    </div>
+  </section>
+{% endblock %}
