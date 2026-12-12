@@ -20,6 +20,13 @@ from sudoku_engine.combinations import (
     get_cage_combination_masks,
     mask_to_digits,
 )
+from sudoku_engine.constraints import (
+    ANTI_DIAGONAL,
+    MAIN_DIAGONAL,
+    VariantModifier,
+    build_houses,
+    build_peer_table,
+)
 from sudoku_engine.models import (
     ALL_DIGITS_MASK,
     BOARD_SIZE,
@@ -35,7 +42,6 @@ from sudoku_engine.models import (
 )
 from sudoku_engine.solver import (
     BOX_CELLS,
-    CELL_PEERS,
     COL_CELLS,
     ROW_CELLS,
     VirtualCage,
@@ -145,6 +151,8 @@ class _SolverState:
         puzzle: Source immutable ``SudokuPuzzle`` definition.
         grid: Working 81-cell grid (``0`` for empty, ``1..9`` for placed).
         candidates: Working 81-element list of 9-bit candidate masks (``0`` if placed).
+        peers: 81-element peer lookup table combining classic and modifier peers.
+        named_houses: Active ``(house_name, cells)`` pairs (27 classic plus modifier houses).
         cages: Precomputed cage metadata tuples.
         cell_to_cage: Mapping from cell index ``0..80`` to cage index or ``None``.
         virtual_cages: Derived Rule-of-45 virtual cages distinct from real cages.
@@ -154,10 +162,31 @@ class _SolverState:
     puzzle: SudokuPuzzle
     grid: list[int]
     candidates: list[int]
+    peers: tuple[tuple[int, ...], ...]
+    named_houses: tuple[tuple[str, tuple[int, ...]], ...]
     cages: tuple[_CageInfo, ...]
     cell_to_cage: tuple[int | None, ...]
     virtual_cages: tuple[VirtualCage, ...]
     virtual_cage_real_cages: tuple[tuple[int, ...], ...]
+
+
+def _build_named_houses(
+    modifiers: Iterable[VariantModifier],
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """Build ``(house_name, cells)`` pairs for all active 9-cell houses."""
+    houses = build_houses(modifiers)
+    if len(houses) == len(_NAMED_HOUSES):
+        return _NAMED_HOUSES
+    extra_named: list[tuple[str, tuple[int, ...]]] = []
+    for extra_idx, house in enumerate(houses[len(_NAMED_HOUSES) :], start=1):
+        if house == MAIN_DIAGONAL:
+            name = "main diagonal"
+        elif house == ANTI_DIAGONAL:
+            name = "anti-diagonal"
+        else:
+            name = f"extra house {extra_idx}"
+        extra_named.append((name, house))
+    return _NAMED_HOUSES + tuple(extra_named)
 
 
 def _format_cell(cell_idx: int) -> str:
@@ -191,6 +220,8 @@ def _build_state(puzzle: SudokuPuzzle) -> _SolverState:
     """
     grid = list(puzzle.grid)
     candidates = [0 if value != 0 else ALL_DIGITS_MASK for value in grid]
+    peers = build_peer_table(puzzle.modifiers)
+    named_houses = _build_named_houses(puzzle.modifiers)
 
     cages_list: list[_CageInfo] = []
     cell_to_cage_list: list[int | None] = [None] * CELL_COUNT
@@ -219,7 +250,7 @@ def _build_state(puzzle: SudokuPuzzle) -> _SolverState:
         if digit == 0:
             continue
         bit = 1 << (digit - 1)
-        for peer in CELL_PEERS[idx]:
+        for peer in peers[idx]:
             if grid[peer] == 0:
                 candidates[peer] &= ~bit
         owner_cage_idx = cell_to_cage[idx]
@@ -247,6 +278,8 @@ def _build_state(puzzle: SudokuPuzzle) -> _SolverState:
         puzzle=puzzle,
         grid=grid,
         candidates=candidates,
+        peers=peers,
+        named_houses=named_houses,
         cages=cages,
         cell_to_cage=cell_to_cage,
         virtual_cages=tuple(virtual_cages_list),
@@ -262,9 +295,10 @@ def _has_contradiction(state: _SolverState) -> bool:
 def _is_placement_consistent(state: _SolverState, cell_idx: int, digit: int) -> bool:
     """Return whether placing ``digit`` at ``cell_idx`` preserves local consistency.
 
-    Checks that ``cell_idx`` is empty, ``digit`` is a current candidate, no classic
-    peer or Killer cage mate already holds ``digit``, cage sum bounds and remaining
-    combinations stay feasible, and no empty peer/cage-mate loses its last candidate.
+    Checks that ``cell_idx`` is empty, ``digit`` is a current candidate, no peer
+    (classic or variant modifier) or Killer cage mate already holds ``digit``,
+    cage sum bounds and remaining combinations stay feasible, and no empty
+    peer/cage-mate loses its last candidate.
 
     Args:
         state: Current mutable solver state.
@@ -280,7 +314,7 @@ def _is_placement_consistent(state: _SolverState, cell_idx: int, digit: int) -> 
     if (state.candidates[cell_idx] & bit) == 0:
         return False
 
-    for peer in CELL_PEERS[cell_idx]:
+    for peer in state.peers[cell_idx]:
         if state.grid[peer] == digit:
             return False
         if state.grid[peer] == 0 and (state.candidates[peer] & ~bit) == 0:
@@ -322,7 +356,7 @@ def _apply_placement(state: _SolverState, cell_idx: int, digit: int) -> None:
     bit = 1 << (digit - 1)
     state.grid[cell_idx] = digit
     state.candidates[cell_idx] = 0
-    for peer in CELL_PEERS[cell_idx]:
+    for peer in state.peers[cell_idx]:
         if state.grid[peer] == 0:
             state.candidates[peer] &= ~bit
     cage_idx = state.cell_to_cage[cell_idx]
@@ -528,8 +562,8 @@ def _find_cage_last_cell(state: _SolverState) -> SolveStep | None:
 
 
 def _find_hidden_single(state: _SolverState) -> SolveStep | None:
-    """Detect a digit that can occupy only one empty cell within a row, column, or box."""
-    for house_name, house_cells in _NAMED_HOUSES:
+    """Detect a digit that can occupy only one empty cell within an active house."""
+    for house_name, house_cells in state.named_houses:
         placed_mask = 0
         for cell_idx in house_cells:
             val = state.grid[cell_idx]
@@ -828,11 +862,11 @@ def _find_box_line_reduction(state: _SolverState) -> SolveStep | None:
 
 
 def _find_naked_subset(state: _SolverState, size: int) -> SolveStep | None:
-    """Detect a Classic naked pair (``size=2``) or naked triple (``size=3``)."""
+    """Detect a naked pair (``size=2``) or naked triple (``size=3``) in any active house."""
     technique = TechniqueName.NAKED_PAIR if size == 2 else TechniqueName.NAKED_TRIPLE
     subset_label = "pair" if size == 2 else "triple"
 
-    for house_name, house_cells in _NAMED_HOUSES:
+    for house_name, house_cells in state.named_houses:
         eligible = [
             cell_idx
             for cell_idx in house_cells
@@ -870,11 +904,11 @@ def _find_naked_subset(state: _SolverState, size: int) -> SolveStep | None:
 
 
 def _find_hidden_subset(state: _SolverState, size: int) -> SolveStep | None:
-    """Detect a Classic hidden pair (``size=2``) or hidden triple (``size=3``)."""
+    """Detect a hidden pair (``size=2``) or hidden triple (``size=3``) in any active house."""
     technique = TechniqueName.HIDDEN_PAIR if size == 2 else TechniqueName.HIDDEN_TRIPLE
     subset_label = "pair" if size == 2 else "triple"
 
-    for house_name, house_cells in _NAMED_HOUSES:
+    for house_name, house_cells in state.named_houses:
         digit_positions: dict[int, list[int]] = {}
         for digit in range(1, BOARD_SIZE + 1):
             bit = 1 << (digit - 1)
@@ -965,6 +999,14 @@ def _find_naked_cage_subset(state: _SolverState) -> SolveStep | None:
                         for idx in BOX_CELLS[box_idx]
                         if idx not in subset_set and state.grid[idx] == 0
                     )
+
+                for _house_name, house_cells in state.named_houses[len(_NAMED_HOUSES) :]:
+                    if subset_set.issubset(house_cells):
+                        target_cells.update(
+                            idx
+                            for idx in house_cells
+                            if idx not in subset_set and state.grid[idx] == 0
+                        )
 
                 raw_elims = {
                     cell_idx: state.candidates[cell_idx] & union_mask for cell_idx in target_cells
@@ -1414,6 +1456,7 @@ def _find_fallback_step(
             variant=state.puzzle.variant,
             cages=state.puzzle.cages,
             require_full_cage_coverage=state.puzzle.require_full_cage_coverage,
+            modifiers=state.puzzle.modifiers,
         )
         exact_result = solve_puzzle(
             current_puzzle,

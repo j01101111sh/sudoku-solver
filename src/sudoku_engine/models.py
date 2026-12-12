@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
+from sudoku_engine.constraints import VariantModifier
 from sudoku_engine.exceptions import PuzzleValidationError
 
 __all__ = [
@@ -408,12 +409,15 @@ class SudokuPuzzle:
         cages: Tuple of ``KillerCage`` constraints (empty for Classic puzzles).
         require_full_cage_coverage: When ``True`` on Killer puzzles, validation
             enforces that cages partition all 81 cells and sum to ``405``.
+        modifiers: Optional frozenset of composable :class:`VariantModifier` rules
+            (e.g., Diagonal, Anti-Knight, Anti-King).
     """
 
     grid: tuple[int, ...] = (0,) * CELL_COUNT
     variant: PuzzleVariant = PuzzleVariant.CLASSIC
     cages: tuple[KillerCage, ...] = ()
     require_full_cage_coverage: bool = True
+    modifiers: frozenset[VariantModifier] = frozenset()
 
     @classmethod
     def from_string(cls, raw: str) -> SudokuPuzzle:
@@ -448,7 +452,7 @@ class SudokuPuzzle:
 
         Args:
             data: Mapping containing puzzle fields (``grid``, optional ``variant``,
-                ``cages``, and ``require_full_cage_coverage``).
+                ``cages``, ``require_full_cage_coverage``, and ``modifiers``).
 
         Returns:
             Parsed ``SudokuPuzzle`` instance.
@@ -529,11 +533,41 @@ class SudokuPuzzle:
                 )
             require_full_cage_coverage = raw_req
 
+        modifiers: frozenset[VariantModifier] = frozenset()
+        if "modifiers" in data and data["modifiers"] is not None:
+            raw_modifiers = data["modifiers"]
+            if isinstance(raw_modifiers, (str, bytes, bytearray)) or not isinstance(
+                raw_modifiers, (Sequence, set, frozenset)
+            ):
+                raise PuzzleValidationError(
+                    "Puzzle 'modifiers' must be a sequence or set of modifier names, "
+                    f"got {type(raw_modifiers).__name__}."
+                )
+            parsed_modifiers: set[VariantModifier] = set()
+            valid_names = ", ".join(repr(m.value) for m in VariantModifier)
+            for item in raw_modifiers:
+                if isinstance(item, VariantModifier):
+                    parsed_modifiers.add(item)
+                elif isinstance(item, str):
+                    try:
+                        parsed_modifiers.add(VariantModifier(item))
+                    except ValueError as exc:
+                        raise PuzzleValidationError(
+                            f"Unsupported variant modifier {item!r}; expected one of {valid_names}."
+                        ) from exc
+                else:
+                    raise PuzzleValidationError(
+                        "Puzzle modifier entry must be a string or VariantModifier, "
+                        f"got {type(item).__name__}."
+                    )
+            modifiers = frozenset(parsed_modifiers)
+
         return cls(
             grid=grid,
             variant=variant,
             cages=cages,
             require_full_cage_coverage=require_full_cage_coverage,
+            modifiers=modifiers,
         )
 
     def to_string(self) -> str:
@@ -550,12 +584,15 @@ class SudokuPuzzle:
         Returns:
             Dictionary representation suitable for JSON encoding and ``from_dict``.
         """
-        return {
+        payload: dict[str, object] = {
             "variant": self.variant.value,
             "grid": self.to_string(),
             "cages": [cage.to_dict() for cage in self.cages],
             "require_full_cage_coverage": self.require_full_cage_coverage,
         }
+        if self.modifiers:
+            payload["modifiers"] = sorted(modifier.value for modifier in self.modifiers)
+        return payload
 
     def canonical_hash(self) -> str:
         """Return the canonical SHA-256 hex digest identifying this puzzle.

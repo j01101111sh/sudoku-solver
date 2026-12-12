@@ -382,6 +382,144 @@ describe("BoardStore", () => {
     store.clearBoard();
     expect(listener).toHaveBeenCalledTimes(callsBeforeUnsubscribe);
   });
+
+  it("detects Diagonal, Anti-Knight, and Anti-King conflicts individually and combined with Killer cages", () => {
+    const store = new BoardStore();
+
+    // Diagonal: main diagonal (0,0) and (4,4), anti-diagonal (0,8) and (3,5)
+    store.selectCell(coordToIndex(0, 0));
+    store.enterDigit(5);
+    store.selectCell(coordToIndex(4, 4));
+    store.enterDigit(5);
+    store.selectCell(coordToIndex(0, 8));
+    store.enterDigit(8);
+    store.selectCell(coordToIndex(3, 5));
+    store.enterDigit(8);
+
+    // Without diagonal modifier, none of these share a row, col, or box
+    expect(store.getConflictCells().size).toBe(0);
+
+    store.toggleModifier("diagonal", true);
+    let conflicts = store.getConflictCells();
+    expect(conflicts.has(coordToIndex(0, 0))).toBe(true);
+    expect(conflicts.has(coordToIndex(4, 4))).toBe(true);
+    expect(conflicts.has(coordToIndex(0, 8))).toBe(true);
+    expect(conflicts.has(coordToIndex(3, 5))).toBe(true);
+
+    // Anti-Knight: (1,0) and (2,2) are (+1, +2) apart — different row, col, box? Same box 0!
+    // Use (1,1) and (3,2) -> (+2, +1), different row, col, and 3x3 box!
+    store.toggleModifier("diagonal", false);
+    store.clearBoard();
+    store.selectCell(coordToIndex(1, 1));
+    store.enterDigit(6);
+    store.selectCell(coordToIndex(3, 2));
+    store.enterDigit(6);
+    expect(store.getConflictCells().size).toBe(0);
+
+    store.toggleModifier("anti_knight", true);
+    conflicts = store.getConflictCells();
+    expect(conflicts.has(coordToIndex(1, 1))).toBe(true);
+    expect(conflicts.has(coordToIndex(3, 2))).toBe(true);
+
+    // Anti-King: (2,2) and (3,3) are diagonally adjacent across box boundary (different row, col, box)
+    store.toggleModifier("anti_knight", false);
+    store.clearBoard();
+    store.selectCell(coordToIndex(2, 2));
+    store.enterDigit(9);
+    store.selectCell(coordToIndex(3, 3));
+    store.enterDigit(9);
+    expect(store.getConflictCells().size).toBe(0);
+
+    store.toggleModifier("anti_king", true);
+    conflicts = store.getConflictCells();
+    expect(conflicts.has(coordToIndex(2, 2))).toBe(true);
+    expect(conflicts.has(coordToIndex(3, 3))).toBe(true);
+
+    // Combine Killer cages with Diagonal + Anti-Knight + Anti-King simultaneously
+    store.clearBoard();
+    store.setVariant("killer");
+    store.setModifiers(["diagonal", "anti_knight", "anti_king"]);
+
+    // Killer cage at (6,0), (6,1) with target sum 5 -> put 4 and 3 (exceeds sum -> conflict)
+    store.selectRange([coordToIndex(6, 0), coordToIndex(6, 1)]);
+    const cageResult = store.createCageFromSelection(5);
+    expect(cageResult.ok).toBe(true);
+    store.selectCell(coordToIndex(6, 0));
+    store.enterDigit(4);
+    store.selectCell(coordToIndex(6, 1));
+    store.enterDigit(3);
+
+    // Diagonal conflict at (0,0) and (8,8)
+    store.selectCell(coordToIndex(0, 0));
+    store.enterDigit(2);
+    store.selectCell(coordToIndex(8, 8));
+    store.enterDigit(2);
+
+    // Anti-knight conflict at (1,4) and (3,5)
+    store.selectCell(coordToIndex(1, 4));
+    store.enterDigit(7);
+    store.selectCell(coordToIndex(3, 5));
+    store.enterDigit(7);
+
+    conflicts = store.getConflictCells();
+    expect(conflicts.has(coordToIndex(6, 0))).toBe(true);
+    expect(conflicts.has(coordToIndex(6, 1))).toBe(true);
+    expect(conflicts.has(coordToIndex(0, 0))).toBe(true);
+    expect(conflicts.has(coordToIndex(8, 8))).toBe(true);
+    expect(conflicts.has(coordToIndex(1, 4))).toBe(true);
+    expect(conflicts.has(coordToIndex(3, 5))).toBe(true);
+  });
+
+  it("serializes modifiers in toPayload() only when active and supports undo/redo", () => {
+    const store = new BoardStore();
+    expect("modifiers" in store.toPayload()).toBe(false);
+
+    store.toggleModifier("diagonal");
+    store.toggleModifier("anti_knight");
+    expect(store.toPayload()).toEqual({
+      variant: "classic",
+      grid: "0".repeat(81),
+      cages: [],
+      modifiers: ["anti_knight", "diagonal"],
+    });
+
+    // Undo removes anti_knight
+    expect(store.undo()).toBe(true);
+    expect(Array.from(store.getModifiers())).toEqual(["diagonal"]);
+
+    // Redo restores anti_knight
+    expect(store.redo()).toBe(true);
+    expect(Array.from(store.getModifiers()).sort()).toEqual(["anti_knight", "diagonal"]);
+
+    // Clearing all modifiers omits the field from toPayload()
+    store.setModifiers([]);
+    expect("modifiers" in store.toPayload()).toBe(false);
+  });
+
+  it("loads OCR results as editable user entries and clears low-confidence flags on edit", () => {
+    const store = new BoardStore();
+    const ocrGrid = `530070000${"0".repeat(72)}`;
+    store.loadOcrResult(ocrGrid, [0, 4, 999, -1]);
+
+    expect(store.values[0]).toBe(5);
+    expect(store.origins[0]).toBe("user");
+    expect(store.values[4]).toBe(7);
+    expect(store.origins[4]).toBe("user");
+    expect(Array.from(store.getLowConfidenceCells()).sort((a, b) => a - b)).toEqual([0, 4]);
+
+    // User fixes misread digit at cell 0 -> value updates and low-confidence flag clears
+    store.selectCell(0);
+    store.enterDigit(6);
+    expect(store.values[0]).toBe(6);
+    expect(store.getLowConfidenceCells().has(0)).toBe(false);
+    expect(store.getLowConfidenceCells().has(4)).toBe(true);
+
+    // User confirms same digit at cell 4 -> low-confidence flag also clears
+    store.selectCell(4);
+    store.enterDigit(7);
+    expect(store.values[4]).toBe(7);
+    expect(store.getLowConfidenceCells().size).toBe(0);
+  });
 });
 
 describe("reconstructWalkthroughStep", () => {

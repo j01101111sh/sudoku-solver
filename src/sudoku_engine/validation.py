@@ -9,6 +9,7 @@ from collections import deque
 from collections.abc import Sequence
 
 from sudoku_engine.combinations import digits_to_mask, get_cage_combination_masks
+from sudoku_engine.constraints import VariantModifier, validate_modifier_givens
 from sudoku_engine.exceptions import PuzzleValidationError
 from sudoku_engine.models import (
     BOARD_SIZE,
@@ -291,11 +292,22 @@ def validate_puzzle(puzzle: SudokuPuzzle) -> tuple[str, ...]:
     else:
         errors.extend(_validate_killer_cages(puzzle, grid_values_valid=grid_values_valid))
 
+    valid_modifiers: list[VariantModifier] = []
+    for modifier in puzzle.modifiers:
+        if isinstance(modifier, VariantModifier):
+            valid_modifiers.append(modifier)
+        else:
+            errors.append(f"Unsupported variant modifier: {modifier!r}.")
+
+    if grid_values_valid and valid_modifiers:
+        errors.extend(validate_modifier_givens(puzzle.grid, valid_modifiers))
+
     logger.debug(
         "Completed puzzle validation",
         extra={
             "event": "puzzle_validation",
             "variant": str(puzzle.variant),
+            "modifiers": sorted(modifier.value for modifier in valid_modifiers),
             "cage_count": len(puzzle.cages),
             "error_count": len(errors),
         },
@@ -322,7 +334,8 @@ def canonical_puzzle_hash(puzzle: SudokuPuzzle) -> str:
 
     Cages are normalized by sorting cells within each cage and then sorting cages
     by their ``top_left`` cell coordinate so equivalent puzzles hash identically
-    regardless of input cage order or cell order within cages.
+    regardless of input cage order or cell order within cages. Active variant
+    modifiers are included in sorted order when non-empty.
 
     Args:
         puzzle: Puzzle instance to fingerprint.
@@ -348,5 +361,10 @@ def canonical_puzzle_hash(puzzle: SudokuPuzzle) -> str:
             for cage in normalized_cages
         ],
     }
+    if puzzle.modifiers:
+        payload["modifiers"] = sorted(
+            modifier.value if isinstance(modifier, VariantModifier) else str(modifier)
+            for modifier in puzzle.modifiers
+        )
     canonical_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()

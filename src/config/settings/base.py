@@ -105,6 +105,7 @@ INSTALLED_APPS = [
     "django_tasks_rq",
     "config",
     "puzzles.apps.PuzzlesConfig",
+    "api.apps.ApiConfig",
 ]
 
 MIDDLEWARE = [
@@ -200,7 +201,7 @@ _DEFAULT_CSP_POLICY = build_csp_policy(report_uri=CSP_REPORT_URI or None)
 SECURE_CSP: dict[str, list[str]] = {} if CSP_REPORT_ONLY else _DEFAULT_CSP_POLICY
 SECURE_CSP_REPORT_ONLY: dict[str, list[str]] = _DEFAULT_CSP_POLICY if CSP_REPORT_ONLY else {}
 
-TASK_QUEUES = ["default", "solver", "generator"]
+TASK_QUEUES = ["default", "solver", "generator", "ocr"]
 
 TASKS: dict[str, dict[str, Any]] = {
     "default": {

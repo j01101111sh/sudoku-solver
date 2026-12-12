@@ -958,3 +958,219 @@ describe("workspaceController Epic 5 Play Mode, Import/Export, and Share", () =>
   });
 });
 
+/**
+ * Mounts Epic 6 variant modifier checkboxes and Photo/Screenshot OCR upload controls
+ * onto the existing `[data-sudoku-workspace]` fixture.
+ *
+ * @param options - Optional embedded `#initial-puzzle-data` payload.
+ */
+function mountEpic6WorkspaceControls(options?: {
+  readonly initialPuzzle?: Record<string, unknown>;
+}): void {
+  const workspace = document.querySelector<HTMLElement>("[data-sudoku-workspace]");
+  if (workspace === null) {
+    return;
+  }
+
+  workspace.setAttribute("data-ocr-upload-url", "/import/ocr/");
+
+  if (options?.initialPuzzle !== undefined) {
+    const initScript = document.createElement("script");
+    initScript.id = "initial-puzzle-data";
+    initScript.type = "application/json";
+    initScript.textContent = JSON.stringify(options.initialPuzzle);
+    workspace.append(initScript);
+  }
+
+  for (const mod of ["diagonal", "anti_knight", "anti_king"] as const) {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.setAttribute("data-modifier-toggle", mod);
+    workspace.append(checkbox);
+  }
+
+  const ocrForm = document.createElement("form");
+  ocrForm.setAttribute("data-ocr-upload-form", "");
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.name = "image";
+  fileInput.setAttribute("data-ocr-file-input", "");
+  const uploadBtn = document.createElement("button");
+  uploadBtn.type = "submit";
+  uploadBtn.setAttribute("data-ocr-upload-btn", "");
+  uploadBtn.textContent = "Scan Photo";
+  ocrForm.append(fileInput, uploadBtn);
+
+  const ocrPanel = document.createElement("div");
+  ocrPanel.id = "ocr-result-panel";
+
+  workspace.append(ocrForm, ocrPanel);
+}
+
+describe("workspaceController Epic 6 Variant Modifiers and OCR Upload", () => {
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    document.cookie = "csrftoken=test-csrf-token; path=/";
+    mountWorkspaceFixture();
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it("toggles Diagonal/Anti-Knight/Anti-King checkboxes, renders .cell-diagonal, syncs initial modifiers, and sends modifiers on solve", async () => {
+    mountEpic6WorkspaceControls({
+      initialPuzzle: {
+        slug: "diag-init",
+        variant: "classic",
+        difficulty: "medium",
+        grid: "0".repeat(81),
+        cages: [],
+        modifiers: ["diagonal"],
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        [
+          '<article data-solve-result data-solution-status="solved_unique">',
+          '  <div data-solve-payload class="hidden">',
+          `    <script id="solve-payload-data" type="application/json">${JSON.stringify({
+            solution_status: "solved_unique",
+            solution: SAMPLE_SOLUTION_81,
+          })}</script>`,
+          "  </div>",
+          "</article>",
+        ].join(""),
+        { status: 200 },
+      ),
+    );
+
+    cleanup = initSudokuWorkspace(document);
+
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    const diagCheckbox = document.querySelector<HTMLInputElement>('[data-modifier-toggle="diagonal"]');
+    const knightCheckbox = document.querySelector<HTMLInputElement>(
+      '[data-modifier-toggle="anti_knight"]',
+    );
+
+    // Synced from #initial-puzzle-data -> diagonal checked and 17 diagonal cells shaded
+    expect(diagCheckbox?.checked).toBe(true);
+    expect(knightCheckbox?.checked).toBe(false);
+    expect(cells[0]?.classList.contains("cell-diagonal")).toBe(true);
+    expect(cells[8]?.classList.contains("cell-diagonal")).toBe(true);
+    expect(cells[40]?.classList.contains("cell-diagonal")).toBe(true);
+    expect(cells[80]?.classList.contains("cell-diagonal")).toBe(true);
+    expect(cells[1]?.classList.contains("cell-diagonal")).toBe(false);
+    expect(document.querySelectorAll(".cell-diagonal")).toHaveLength(17);
+
+    // Enable anti_knight via checkbox
+    if (knightCheckbox !== null) {
+      knightCheckbox.checked = true;
+      knightCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    // Trigger solve and confirm sorted modifiers array is sent in JSON body
+    document.querySelector<HTMLButtonElement>("[data-solve-btn]")?.click();
+    await flushAsyncWork();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const requestInit = fetchSpy.mock.calls[0]?.[1];
+    const sentBody =
+      typeof requestInit?.body === "string"
+        ? (JSON.parse(requestInit.body) as Record<string, unknown>)
+        : null;
+    expect(sentBody?.modifiers).toEqual(["anti_knight", "diagonal"]);
+
+    // Unchecking diagonal removes .cell-diagonal from all cells
+    if (diagCheckbox !== null) {
+      diagCheckbox.checked = false;
+      diagCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    expect(document.querySelectorAll(".cell-diagonal")).toHaveLength(0);
+
+    assertCspSafeDom();
+  });
+
+  it("uploads OCR image FormData -> polls 202 #ocr_pending -> hydrates #ocr-payload-data with .cell-low-confidence cleared on edit", async () => {
+    vi.useFakeTimers();
+    mountEpic6WorkspaceControls();
+    cleanup = initSudokuWorkspace(document);
+
+    const extractedGrid = `530070000${"0".repeat(72)}`;
+    const confidences = Array.from({ length: 81 }, (_, idx) => (idx === 0 || idx === 4 ? 0.62 : 0.99));
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          '<article id="ocr_pending" data-ocr-pending data-ocr-poll-url="/import/ocr/tok-ocr-1/status/" data-ocr-job-token="tok-ocr-1"></article>',
+          { status: 202 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          [
+            '<article id="ocr_result" data-ocr-result>',
+            `  <script id="ocr-payload-data" type="application/json">${JSON.stringify({
+              grid: extractedGrid,
+              confidences,
+              low_confidence_cells: [0, 4],
+              status: "succeeded",
+            })}</script>`,
+            "</article>",
+          ].join(""),
+          { status: 200 },
+        ),
+      );
+
+    // Attach a mock PNG file to the file input and submit the OCR upload form
+    const fileInput = document.querySelector<HTMLInputElement>("[data-ocr-file-input]");
+    const mockFile = new File(["fake-png-bytes"], "board.png", { type: "image/png" });
+    if (fileInput !== null) {
+      Object.defineProperty(fileInput, "files", {
+        value: [mockFile],
+        configurable: true,
+      });
+    }
+
+    const ocrForm = document.querySelector<HTMLFormElement>("[data-ocr-upload-form]");
+    ocrForm?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/import/ocr/");
+    expect(fetchSpy.mock.calls[0]?.[1]?.body).toBeInstanceOf(FormData);
+    expect(document.querySelector("[data-ocr-pending]")).not.toBeNull();
+
+    // Advance past 500ms first backoff delay -> poll completes and hydrates grid
+    await vi.advanceTimersByTimeAsync(550);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe("/import/ocr/tok-ocr-1/status/");
+    expect(document.querySelector("[data-ocr-result]")).not.toBeNull();
+
+    const cells = document.querySelectorAll<HTMLButtonElement>("[data-cell-index]");
+    expect(cells[0]?.querySelector(".cell-value")?.textContent).toBe("5");
+    expect(cells[0]?.classList.contains("cell-user")).toBe(true);
+    expect(cells[0]?.classList.contains("cell-low-confidence")).toBe(true);
+    expect(cells[4]?.classList.contains("cell-low-confidence")).toBe(true);
+    expect(cells[1]?.classList.contains("cell-low-confidence")).toBe(false);
+
+    // User edits flagged cell 0 to fix OCR misread -> amber .cell-low-confidence clears
+    const workspace = document.querySelector<HTMLElement>("[data-sudoku-workspace]");
+    workspace?.dispatchEvent(new KeyboardEvent("keydown", { key: "6", bubbles: true }));
+    expect(cells[0]?.querySelector(".cell-value")?.textContent).toBe("6");
+    expect(cells[0]?.classList.contains("cell-low-confidence")).toBe(false);
+    expect(cells[4]?.classList.contains("cell-low-confidence")).toBe(true);
+
+    assertCspSafeDom();
+  });
+});
+
+

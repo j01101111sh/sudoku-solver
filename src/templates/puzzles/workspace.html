@@ -20,6 +20,7 @@
     data-hint-url="{% url 'puzzles:hints' %}"
     data-combinations-url="{% url 'puzzles:killer_combinations' %}"
     data-import-url="{% url 'puzzles:import_puzzle' %}"
+    data-ocr-upload-url="{% url 'puzzles:ocr_import' %}"
     data-export-url="{% url 'puzzles:export_puzzle' %}"
     data-share-url="{% url 'puzzles:share_puzzle' %}"
     data-new-game-url="{% url 'puzzles:new_play_puzzle' %}"
@@ -388,8 +389,118 @@
               Print
             </a>
           </div>
+          <div class="mt-3 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-3 dark:border-slate-800" role="group" aria-label="Variant modifiers">
+            <span class="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+              Modifiers
+            </span>
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                data-modifier-toggle="diagonal"
+                class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              >
+              <span>Diagonal (X)</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                data-modifier-toggle="anti_knight"
+                class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              >
+              <span>Anti-Knight</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                data-modifier-toggle="anti_king"
+                class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              >
+              <span>Anti-King</span>
+            </label>
+          </div>
           <p data-share-output class="mt-2 truncate font-mono text-xs text-slate-600 dark:text-slate-300"></p>
         </div>
+
+        <!-- Photo / Screenshot OCR Importer -->
+        <section
+          aria-label="Import Sudoku from photo or screenshot"
+          data-no-print
+          class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+            Import from Photo / Screenshot (OCR)
+          </h2>
+          <p class="mt-1 text-xs text-slate-600 dark:text-slate-300">
+            Upload a PNG, JPEG, or WebP puzzle image (max 5 MiB). EXIF metadata is stripped and
+            low-confidence cells are highlighted in amber for review.
+          </p>
+          <form
+            data-ocr-upload-form
+            action="{% url 'puzzles:ocr_import' %}"
+            method="post"
+            enctype="multipart/form-data"
+            class="mt-3 flex flex-wrap items-center gap-2"
+          >
+            {% csrf_token %}
+            <label class="sr-only" for="ocr-image-input">Sudoku photo or screenshot</label>
+            <input
+              id="ocr-image-input"
+              type="file"
+              name="image"
+              accept="image/png,image/jpeg,image/webp"
+              data-ocr-file-input
+              class="block min-w-0 flex-1 text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100 dark:text-slate-300 dark:file:bg-indigo-950 dark:file:text-indigo-200"
+            >
+            <button
+              type="submit"
+              data-ocr-upload-btn
+              class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              Extract Grid
+            </button>
+          </form>
+
+          <div id="ocr-result-panel" aria-live="polite" class="mt-3">
+            {% partialdef ocr_pending inline %}
+              {% if ocr_job_token %}
+                <div
+                  data-ocr-pending
+                  data-ocr-poll-url="{{ ocr_poll_url }}"
+                  data-ocr-job-token="{{ ocr_job_token }}"
+                  class="rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-100"
+                >
+                  Scanning image in background ({{ ocr_job_status }})…
+                </div>
+              {% endif %}
+            {% endpartialdef %}
+
+            {% partialdef ocr_result inline %}
+              {% if ocr_payload %}
+                <div
+                  data-ocr-result
+                  data-ocr-status="{{ ocr_status }}"
+                  class="rounded-xl border p-3 text-xs {% if ocr_status == 'succeeded' %}border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-100{% else %}border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-100{% endif %}"
+                >
+                  {{ ocr_payload|json_script:"ocr-payload-data" }}
+                  {% if ocr_status == "succeeded" %}
+                    <p class="font-medium">
+                      OCR extraction complete.
+                      {% if ocr_low_confidence_count %}
+                        Review {{ ocr_low_confidence_count }} amber-highlighted cell(s) before solving.
+                      {% else %}
+                        All cells recognized with high confidence.
+                      {% endif %}
+                    </p>
+                  {% else %}
+                    <p class="font-medium">
+                      {{ ocr_error_message|default:"OCR extraction failed. Please try a clearer image." }}
+                    </p>
+                  {% endif %}
+                </div>
+              {% endif %}
+            {% endpartialdef %}
+          </div>
+        </section>
 
         <!-- Solve Results Partial Target -->
         <div id="solve-result-panel" aria-live="polite">

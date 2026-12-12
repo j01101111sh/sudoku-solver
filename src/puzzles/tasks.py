@@ -6,6 +6,7 @@ import datetime
 import logging
 import secrets
 import time
+from pathlib import Path
 from typing import Any, Final, Protocol
 
 from django.conf import settings
@@ -14,7 +15,8 @@ from django.db import transaction
 from django.tasks import task
 from django.utils import timezone
 
-from puzzles.models import DailyChallenge, Puzzle, SolveJob
+from puzzles.models import DailyChallenge, OCRImportJob, Puzzle, SolveJob
+from puzzles.services.ocr_service import extract_sudoku_from_image
 from sudoku_engine.exceptions import SolverTimeoutError
 from sudoku_engine.generator import generate_classic_puzzle, generate_killer_puzzle
 from sudoku_engine.models import DifficultyTier, PuzzleVariant, SolveStatus
@@ -28,6 +30,7 @@ __all__ = [
     "generate_daily_challenges_task",
     "generate_token",
     "ping_worker",
+    "process_ocr_import_task",
     "replenish_puzzle_pool_task",
     "send_account_email_task",
     "solve_puzzle_task",
@@ -761,3 +764,139 @@ def send_account_email_task(
         "status": "sent",
         "recipient_domain": recipient_domain,
     }
+
+
+@task(queue_name="ocr")
+def process_ocr_import_task(ocr_job_id: int, temp_image_path: str) -> dict[str, object]:
+    """Run background OCR extraction for an ``OCRImportJob`` and purge the temp file.
+
+    Transitions the ``OCRImportJob`` from ``pending`` to ``running`` under a
+    short ``select_for_update()`` transaction, extracts the 81-cell grid and
+    per-cell confidence scores via :func:`extract_sudoku_from_image`, persists
+    the outcome, and unconditionally deletes ``temp_image_path`` in a ``finally``
+    block even on crashes or missing/terminal jobs.
+
+    Args:
+        ocr_job_id: Primary key of the :class:`puzzles.models.OCRImportJob` row.
+        temp_image_path: Filesystem path to the staged EXIF-stripped image.
+
+    Returns:
+        JSON-serializable summary dictionary describing the OCR task outcome.
+    """
+    image_path = Path(temp_image_path)
+    try:
+        with transaction.atomic():
+            job = OCRImportJob.objects.select_for_update().filter(pk=ocr_job_id).first()
+            if job is None:
+                logger.warning(
+                    "OCRImportJob %s not found; skipping process_ocr_import_task",
+                    ocr_job_id,
+                    extra={
+                        "event": "ocr_task_missing_job",
+                        "ocr_job_id": ocr_job_id,
+                        "queue_name": "ocr",
+                    },
+                )
+                return {"status": "missing", "ocr_job_id": ocr_job_id}
+
+            if job.is_terminal:
+                logger.info(
+                    "Skipping already-terminal OCRImportJob %s (status=%s)",
+                    ocr_job_id,
+                    job.status,
+                    extra={
+                        "event": "ocr_task_skipped_terminal",
+                        "ocr_job_id": ocr_job_id,
+                        "job_token": job.job_token,
+                        "status": str(job.status),
+                        "queue_name": "ocr",
+                    },
+                )
+                return {
+                    "status": str(job.status),
+                    "ocr_job_id": ocr_job_id,
+                    "skipped": True,
+                }
+
+            job.status = OCRImportJob.Status.RUNNING
+            job.started_at = timezone.now()
+            job.save(update_fields=["status", "started_at"])
+            job_token = job.job_token
+
+        started = time.perf_counter()
+        try:
+            extraction = extract_sudoku_from_image(image_path)
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+
+            with transaction.atomic():
+                job.status = OCRImportJob.Status.SUCCEEDED
+                job.extracted_grid = extraction.grid
+                job.confidences_json = [round(score, 4) for score in extraction.confidences]
+                job.error_message = ""
+                job.duration_ms = duration_ms
+                job.finished_at = timezone.now()
+                job.save(
+                    update_fields=[
+                        "status",
+                        "extracted_grid",
+                        "confidences_json",
+                        "error_message",
+                        "duration_ms",
+                        "finished_at",
+                    ]
+                )
+        except Exception as exc:
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            with transaction.atomic():
+                job.status = OCRImportJob.Status.FAILED
+                job.error_message = str(exc)[:500]
+                job.duration_ms = duration_ms
+                job.finished_at = timezone.now()
+                job.save(
+                    update_fields=[
+                        "status",
+                        "error_message",
+                        "duration_ms",
+                        "finished_at",
+                    ]
+                )
+            logger.exception(
+                "OCRImportJob %s failed with %s",
+                ocr_job_id,
+                type(exc).__name__,
+                extra={
+                    "event": "ocr_task_failed",
+                    "ocr_job_id": ocr_job_id,
+                    "job_token": job_token,
+                    "duration_ms": duration_ms,
+                    "queue_name": "ocr",
+                },
+            )
+            return {
+                "ocr_job_id": ocr_job_id,
+                "status": str(job.status),
+                "duration_ms": duration_ms,
+            }
+
+        logger.info(
+            "Completed OCRImportJob %s in %.3f ms (%d low-confidence cells)",
+            ocr_job_id,
+            duration_ms,
+            len(extraction.low_confidence_cells),
+            extra={
+                "event": "ocr_task_succeeded",
+                "ocr_job_id": ocr_job_id,
+                "job_token": job_token,
+                "low_confidence_count": len(extraction.low_confidence_cells),
+                "duration_ms": duration_ms,
+                "queue_name": "ocr",
+            },
+        )
+        return {
+            "ocr_job_id": ocr_job_id,
+            "status": str(job.status),
+            "low_confidence_count": len(extraction.low_confidence_cells),
+            "duration_ms": duration_ms,
+        }
+    finally:
+        image_path.unlink(missing_ok=True)
