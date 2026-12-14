@@ -127,7 +127,15 @@ npm run build
 
 ## Documentation & Architecture Decision Records
 
-- **Formats & Schemas**:
+- **User & Contributor Guides**:
+  - [End-User & Accessibility Guide](docs/user-guide.md) — Interactive Solver & Play Mode walkthrough, Killer Cage Editor & Combination Calculator, OCR photo import review workflow, Daily Challenges, optional accounts, and WCAG 2.2 AA keyboard/screen-reader reference.
+  - [Contributing Guide](CONTRIBUTING.md) — Local development workflow, coding standards, testing, and pull request guidelines.
+  - [Security Policy](SECURITY.md) — Vulnerability reporting process, supported versions, and security architecture highlights.
+  - [Changelog](CHANGELOG.md) — Release history and notable changes.
+- **Architecture, Solver & API Reference**:
+  - [System Architecture Overview](docs/architecture.md) — Component boundaries, request/worker data flows, persistence, caching, and security controls.
+  - [Solver Techniques & Difficulty Grading](docs/solver-techniques.md) — Complete reference for the 17-technique logical solver, bitmask/MRV backtracking, composable modifiers, and 5-tier grading model.
+  - [REST API Guide](docs/api-guide.md) — Authentication (`APIKey`), rate limiting, RFC 9457 error handling, async job polling, and `/api/v1/` endpoint examples.
   - [Killer Sudoku JSON Schema & Interop Formats](docs/killer-format.md) — Canonical v1 JSON schema, variant modifiers, validation invariants, SHA-256 fingerprinting, and community format support.
   - [OpenAPI 3.1 Specification](/api/v1/openapi.json) & Interactive API Docs (`/api/v1/docs/`) — Public `/api/v1/` REST endpoints and RFC 9457 error responses.
 - **Operations**:
@@ -144,6 +152,9 @@ npm run build
 
 ```text
 .
+├── CHANGELOG.md                # Release history and notable changes
+├── CONTRIBUTING.md             # Contributor workflow, standards & PR guidelines
+├── SECURITY.md                 # Security policy & vulnerability disclosure process
 ├── Dockerfile                  # Multi-stage build (frontend-builder -> python-builder -> runtime)
 ├── compose.yaml                # Base stack (postgres, redis, web, worker)
 ├── compose.override.yaml       # Local dev overrides (runserver, source mounts, Vite dev server)
@@ -152,10 +163,14 @@ npm run build
 ├── .github/workflows/ci.yml    # GitHub Actions CI pipeline
 ├── docs/
 │   ├── adr/                    # Architecture Decision Records (ADR-001..ADR-004)
+│   ├── api-guide.md            # /api/v1/ REST API guide, auth, rate limits & examples
+│   ├── architecture.md         # System architecture, data flows & component boundaries
 │   ├── killer-format.md        # Canonical Killer JSON schema & import/export formats
 │   ├── local-hosting.md        # Local & home-LAN self-hosting guide
 │   ├── project-plan.md         # Architecture blueprint & roadmap
-│   └── runbook.md              # Production deployment, monitoring, scaling & backup runbook
+│   ├── runbook.md              # Production deployment, monitoring, scaling & backup runbook
+│   ├── solver-techniques.md    # 17-technique logical solver & 5-tier grading reference
+│   └── user-guide.md           # End-user guide & WCAG 2.2 AA accessibility reference
 ├── frontend/                   # TypeScript 7.0, Tailwind CSS v4, Vite 8 & Vitest workspace
 ├── src/
 │   ├── accounts/               # Custom User model, optional auth & saved puzzle library
