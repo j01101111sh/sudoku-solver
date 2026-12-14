@@ -1,4 +1,4 @@
-"""Database models for salted, SHA-256-hashed public API keys."""
+"""Database models for salted, PBKDF2-HMAC-SHA256-hashed public API keys."""
 
 from __future__ import annotations
 
@@ -21,19 +21,27 @@ RAW_KEY_PREFIX: Final[str] = "sk_"
 KEY_PREFIX_LENGTH: Final[int] = 12
 DEFAULT_API_KEY_RATE_LIMIT: Final[int] = 120
 _MAX_KEY_NAME_LENGTH: Final[int] = 80
+_PBKDF2_ITERATIONS: Final[int] = 100_000
+_KEY_HASH_BYTES: Final[int] = 32
 
 
 def _compute_key_hash(salt: str, raw_key: str) -> str:
-    """Compute a salted SHA-256 hex digest for a raw API key.
+    """Compute a salted PBKDF2-HMAC-SHA256 hex digest for a raw API key.
 
     Args:
         salt: Per-key random hexadecimal salt string.
         raw_key: Plaintext secret API key string.
 
     Returns:
-        64-character lowercase hexadecimal SHA-256 digest of ``f"{salt}:{raw_key}"``.
+        64-character lowercase hexadecimal PBKDF2-HMAC-SHA256 digest.
     """
-    return hashlib.sha256(f"{salt}:{raw_key}".encode()).hexdigest()
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        raw_key.encode("utf-8"),
+        salt.encode("utf-8"),
+        _PBKDF2_ITERATIONS,
+        dklen=_KEY_HASH_BYTES,
+    ).hex()
 
 
 class APIKey(models.Model):
@@ -79,7 +87,7 @@ class APIKey(models.Model):
         name: str,
         rate_limit_per_min: int = DEFAULT_API_KEY_RATE_LIMIT,
     ) -> tuple[APIKey, str]:
-        """Generate and persist a new salted, SHA-256-hashed API key for ``user``.
+        """Generate and persist a new salted, PBKDF2-HMAC-SHA256-hashed API key for ``user``.
 
         The plaintext key is returned once to the caller and is never stored in
         the database.

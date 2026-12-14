@@ -576,6 +576,7 @@ def test_api_key_never_stores_raw_key_and_authenticates_and_revokes() -> None:
 
     assert raw_key.startswith(RAW_KEY_PREFIX)
     assert api_key.key_prefix == raw_key[:KEY_PREFIX_LENGTH]
+    assert len(api_key.key_hash) == 64
     assert api_key.key_hash != raw_key
     assert raw_key not in api_key.key_hash
     assert raw_key not in api_key.key_salt
