@@ -13,7 +13,7 @@ Choose the prerequisites for your preferred hosting mode:
 | Mode | Required Tools |
 | --- | --- |
 | **Docker Compose (Recommended)** | Docker Engine 24+ and Docker Compose v2 (`docker compose version`) |
-| **Native Host (`uv` + Vite)** | Python 3.14, [`uv`](https://docs.astral.sh/uv/), Node.js `>=22.12.0`, PostgreSQL 17, Redis 7 |
+| **Native Host (`uv` + Vite)** | Python 3.15, [`uv`](https://docs.astral.sh/uv/), Node.js `>=22.12.0`, PostgreSQL 17, Redis 7 |
 
 ---
 

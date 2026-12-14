@@ -70,7 +70,7 @@ body:
     id: technical_notes
     attributes:
       label: Technical Notes & Constraints
-      description: Include relevant design details (Python 3.14 types, Django 6.0 Template Partials / native CSP / django.tasks, TypeScript 7.0, PostgreSQL/Redis, logging, secrets).
+      description: Include relevant design details (Python 3.15 types, Django 6.0 Template Partials / native CSP / django.tasks, TypeScript 7.0, PostgreSQL/Redis, logging, secrets).
       placeholder: "- Relevant modules, data structures, endpoints, or edge cases..."
     validations:
       required: false

@@ -17,14 +17,14 @@ A modern Classic 9×9 and Killer Sudoku solver, generator, and interactive web p
 
 | Layer | Technology |
 | --- | --- |
-| **Language & Runtime** | Python 3.14 managed with `uv` |
+| **Language & Runtime** | Python 3.15 managed with `uv` |
 | **Web Framework** | Django 6.0 (native Template Partials, native CSP Middleware, `django.tasks`) |
 | **Background Worker** | `django-tasks-rq` (Redis-backed RQ external worker on `default`, `solver`, `generator`, `ocr` queues) |
 | **Database & Cache** | PostgreSQL 17 (`psycopg` v3) + Redis 7 |
 | **Frontend** | TypeScript 7.0, Tailwind CSS v4, Vite 8, Vitest 5 |
 | **Static Assets & WSGI** | WhiteNoise (`CompressedManifestStaticFilesStorage`) + Gunicorn |
 | **Quality Tooling** | `ruff` (lint + format + Google docstrings + security), `ty`, `pytest-django`, `pytest-cov` |
-| **Containers & CI** | Multi-stage Docker (`node:22-slim` → `python:3.14-slim`), Docker Compose, GitHub Actions |
+| **Containers & CI** | Multi-stage Docker (`node:22-slim` → `python:3.15-slim`), Docker Compose, GitHub Actions |
 
 ## Quickstart
 
@@ -48,7 +48,7 @@ For step-by-step local self-hosting (including home LAN access, port overrides, 
 
 ### Option 2: Local Host Development (`uv` + Vite)
 
-Requires Python 3.14, `uv`, Node.js `>=22.12.0`, and running PostgreSQL 17 & Redis 7 instances (or start just the data services via `docker compose up -d postgres redis`).
+Requires Python 3.15, `uv`, Node.js `>=22.12.0`, and running PostgreSQL 17 & Redis 7 instances (or start just the data services via `docker compose up -d postgres redis`).
 
 ```bash
 cp .env.example .env

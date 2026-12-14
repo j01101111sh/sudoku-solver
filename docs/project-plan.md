@@ -30,7 +30,7 @@ Beyond a fast Classic and Killer Sudoku solver, the highest-value Sudoku web pla
 
 | Layer | Technology & Standards | Rationale / Integration Notes |
 | --- | --- | --- |
-| **Language & Runtime** | Python 3.14 | Modern typing syntax, `dataclasses(slots=True, frozen=True)`, `logging`, `secrets`. |
+| **Language & Runtime** | Python 3.15 | Modern typing syntax, `dataclasses(slots=True, frozen=True)`, `logging`, `secrets`. |
 | **Web Framework** | Django 6.0 | Native **Template Partials** (`{% partialdef %}`, `{% partial %}`, `template.html#partial_name`), native **CSP Middleware** (`django.middleware.csp.ContentSecurityPolicyMiddleware` + `SECURE_CSP` + nonce context processor), and native **Background Tasks** (`django.tasks`). |
 | **Background Worker** | `django-tasks-rq` (Redis-backed RQ external worker) | Connects Django 6.0's `django.tasks` API directly to the Redis instance already in the stack—avoids Postgres polling overhead while using `ImmediateBackend` / `DummyBackend` in `pytest-django` tests. *(Alternative: `django-tasks-db` if you prefer Postgres-only task persistence.)* |
 | **Database & Cache** | PostgreSQL + Redis | PostgreSQL stores puzzles, cages (JSONB + metadata), jobs, daily challenges, and users. Redis serves Django cache (canonical hash → solution), RQ task broker, and sliding-window rate limiting. |
@@ -132,23 +132,23 @@ The repository already has GitHub's default labels (`accessibility`, `bug`, `doc
 ### Epic 1 (`E1`): Repository Foundation, Engineering Standards & Containerized Runtime
 
 - **Labels**: `type:epic`, `area:infra`, `priority:p0`
-- **Goal**: Establish a reproducible Python 3.14 + Django 6.0 + TypeScript 7.0 + Tailwind CSS + PostgreSQL + Redis engineering baseline with automated quality gates and multi-stage Docker parity before feature work begins.
+- **Goal**: Establish a reproducible Python 3.15 + Django 6.0 + TypeScript 7.0 + Tailwind CSS + PostgreSQL + Redis engineering baseline with automated quality gates and multi-stage Docker parity before feature work begins.
 - **Exit Criteria**: A contributor can clone the repo, run `docker compose up`, execute `ruff`, `ty`, `pytest`, and frontend type-checking/builds with zero errors, and see a live Django 6.0 health page protected by native CSP headers with an active external background worker.
 
 ---
 
-#### `E1-T1`: Initialize Python 3.14 + `uv` Project & Enforce `ruff`, `ty`, and `pytest-django` Standards
+#### `E1-T1`: Initialize Python 3.15 + `uv` Project & Enforce `ruff`, `ty`, and `pytest-django` Standards
 - **Labels**: `type:chore`, `area:infra`, `priority:p0`, `size:s`
 - **Depends on**: None
 - **Description**:
-  Set up `pyproject.toml` and `uv.lock` pinned to Python 3.14 with separated dependency groups (`dev`, `test`) and strict configuration for `ruff`, `ty`, and `pytest-django`. Configure Ruff rules so project coding conventions are enforced mechanically rather than only in code review.
+  Set up `pyproject.toml` and `uv.lock` pinned to Python 3.15 with separated dependency groups (`dev`, `test`) and strict configuration for `ruff`, `ty`, and `pytest-django`. Configure Ruff rules so project coding conventions are enforced mechanically rather than only in code review.
 - **Technical Notes**:
   - Enable Ruff rule groups: `E`, `F`, `I`, `UP`, `B`, `SIM`, `D` (Google docstring convention—do **not** exempt `tests/**` from `D103` so all unit tests require docstrings), `T20` (forbid `print` in favor of `logging`), `S` (Bandit security checks, including `S311` to prevent `random` misuse for tokens/slugs; selectively allow `S101` `assert` in `tests/**`).
-  - Configure `[tool.ty]` targeting Python 3.14 with strict error reporting.
+  - Configure `[tool.ty]` targeting Python 3.15 with strict error reporting.
   - Configure `[tool.pytest.ini_options]` with `DJANGO_SETTINGS_MODULE`, `--strict-markers`, and `pytest-cov`.
   - Update [.gitignore](../.gitignore) to keep `uv.lock` tracked while ignoring frontend build artifacts (`node_modules/`, `staticfiles/`, `assets/dist/`).
 - **Acceptance Criteria**:
-  - [ ] `pyproject.toml` specifies `requires-python = ">=3.14,<3.15"` and commits `uv.lock`.
+  - [ ] `pyproject.toml` specifies `requires-python = ">=3.15,<3.16"` and commits `uv.lock`.
   - [ ] `uv run ruff check .` fails if a function or unit test is missing a docstring, uses `print()`, or uses `random` inappropriately.
   - [ ] `uv run ty check` runs cleanly against the initial package layout (`src/sudoku_engine`, `src/config`, `tests`).
   - [ ] `uv run pytest` executes a documented smoke test and reports coverage.
@@ -230,8 +230,8 @@ The repository already has GitHub's default labels (`accessibility`, `bug`, `doc
 - **Technical Notes**:
   - `Dockerfile` stages:
     1. `frontend-builder` (Node 22 + TS 7.0 + Tailwind + Vite build).
-    2. `python-builder` (`python:3.14-slim` + `uv` binary + `uv sync --frozen --no-dev` with BuildKit cache mounts).
-    3. `runtime` (`python:3.14-slim`, non-root UID/GID user, copied `.venv`, app source, built staticfiles + `collectstatic`, Gunicorn/Uvicorn entrypoint, Docker `HEALTHCHECK`).
+    2. `python-builder` (`python:3.15-slim` + `uv` binary + `uv sync --frozen --no-dev` with BuildKit cache mounts).
+    3. `runtime` (`python:3.15-slim`, non-root UID/GID user, copied `.venv`, app source, built staticfiles + `collectstatic`, Gunicorn/Uvicorn entrypoint, Docker `HEALTHCHECK`).
   - `compose.yaml` defines `web`, `worker` (running `rqworker default solver generator`), `postgres` (with persistent volume + `pg_isready` healthcheck), and `redis` (with `redis-cli ping` healthcheck).
   - `compose.override.yaml` mounts source directories for live reload and adds an optional `frontend` Vite watcher service.
 - **Acceptance Criteria**:
@@ -260,7 +260,7 @@ The repository already has GitHub's default labels (`accessibility`, `bug`, `doc
 ### Epic 2 (`E2`): Pure-Python Sudoku & Killer Sudoku Core Solver Engine
 
 - **Labels**: `type:epic`, `area:solver`, `priority:p0`
-- **Goal**: Build a zero-Django, strictly typed, thoroughly benchmarked Python 3.14 solver engine (`sudoku_engine`) supporting Classic Sudoku, Killer Sudoku, uniqueness verification, human-style step-by-step explanations, difficulty grading, puzzle generation, and a standalone CLI.
+- **Goal**: Build a zero-Django, strictly typed, thoroughly benchmarked Python 3.15 solver engine (`sudoku_engine`) supporting Classic Sudoku, Killer Sudoku, uniqueness verification, human-style step-by-step explanations, difficulty grading, puzzle generation, and a standalone CLI.
 - **Exit Criteria**: The engine solves standard and hard Classic & Killer Sudoku puzzles deterministically within budgeted time limits, produces verified human-logic explanation steps, generates guaranteed-unique puzzles, and achieves ≥90% unit test coverage.
 
 ---

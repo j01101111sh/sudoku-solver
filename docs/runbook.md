@@ -4,7 +4,7 @@ This runbook covers deploying, securing, scaling, monitoring, maintaining, and b
 
 ## 1. Production Docker Compose Deployment (`compose.prod.yaml`)
 
-The production stack layers `compose.prod.yaml` on top of `compose.yaml`. The multi-stage `Dockerfile` builds Vite 8 + Tailwind CSS v4 assets, installs Python 3.14 dependencies via `uv`, runs `collectstatic --noinput` as non-root `appuser` (UID/GID `10001`), and runs both `web` (Gunicorn + WhiteNoise) and `worker` (RQ) with:
+The production stack layers `compose.prod.yaml` on top of `compose.yaml`. The multi-stage `Dockerfile` builds Vite 8 + Tailwind CSS v4 assets, installs Python 3.15 dependencies via `uv`, runs `collectstatic --noinput` as non-root `appuser` (UID/GID `10001`), and runs both `web` (Gunicorn + WhiteNoise) and `worker` (RQ) with:
 
 - `read_only: true` root filesystem + `/tmp` tmpfs
 - `security_opt: ["no-new-privileges:true"]`

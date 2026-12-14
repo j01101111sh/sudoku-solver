@@ -89,7 +89,7 @@ body:
     attributes:
       label: Environment
       description: OS, browser (if UI), Python/Node version, or Docker Compose setup.
-      placeholder: "e.g. Docker Compose (Python 3.14, Django 6.0) / Ubuntu 24.04 / Firefox 133"
+      placeholder: "e.g. Docker Compose (Python 3.15, Django 6.0) / Ubuntu 24.04 / Firefox 133"
     validations:
       required: false
 

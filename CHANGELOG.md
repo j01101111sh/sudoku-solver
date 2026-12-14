@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Community and governance documentation: `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
 
+### Changed
+
+- Upgraded the runtime from Python 3.14 to Python 3.15 across `pyproject.toml` (`requires-python`, Ruff `target-version`, ty), CI, the Docker base images (`python:3.15-slim`), tests, and documentation. Supersedes Dependabot PR #56.
+
 ## [1.0.0] - 2026-12-14
 
 Initial production-ready release delivering Epics 1 through 7 of the Sudoku & Killer Sudoku Solver platform.

@@ -8,7 +8,7 @@ For full local environment setup instructions (native `uv` + Node 22 or Docker C
 
 In brief, you will need:
 
-- **Python 3.14** (`>=3.14,<3.15`) managed with **[uv](https://docs.astral.sh/uv/)**
+- **Python 3.15** (`>=3.15,<3.16`) managed with **[uv](https://docs.astral.sh/uv/)**
 - **Node.js 22** (`>=22.12.0`) and **npm** for the `frontend/` workspace (TypeScript 7.0, Tailwind CSS v4, Vite 8, Vitest)
 - **PostgreSQL 17** and **Redis 7** (or Docker Compose via `compose.yaml`)
 
@@ -44,13 +44,13 @@ All checks below run automatically in `.github/workflows/ci.yml` on every pull r
 
 ### Python (Backend & Solver Engine)
 
-Configuration lives in `pyproject.toml` (`target-version = "py314"`, `line-length = 100`).
+Configuration lives in `pyproject.toml` (`target-version = "py315"`, `line-length = 100`).
 
 | Check | Command | What It Enforces |
 | --- | --- | --- |
 | **Ruff lint** | `uv run ruff check .` | `E`, `F`, `I`, `UP`, `B`, `SIM`, `D`, `T20`, `S` rules across `src/` and `tests/` |
 | **Ruff format** | `uv run ruff format --check .` | Consistent formatting (run `uv run ruff format .` to auto-format) |
-| **Type checking** | `uv run ty check` | Strict Python 3.14 static typing across `src/` and `tests/` |
+| **Type checking** | `uv run ty check` | Strict Python 3.15 static typing across `src/` and `tests/` |
 | **Tests & coverage** | `uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=85` | All tests pass against PostgreSQL 17 + Redis 7 with `>=85%` coverage on `src/` (target `>=90%` on `sudoku_engine`) |
 | **Deploy security check** | `DJANGO_SETTINGS_MODULE=config.settings.prod DJANGO_SECRET_KEY=<64+ char key> ALLOWED_HOSTS=example.com uv run python src/manage.py check --deploy --fail-level WARNING` | Zero Django deployment security warnings |
 | **Dependency audit** | `uv run --with pip-audit pip-audit --skip-editable --desc on` | No known vulnerable Python packages |
