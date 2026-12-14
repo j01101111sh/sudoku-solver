@@ -28,7 +28,7 @@ dev = [
     "django-types>=0.24",
     "pytest>=8.3",
     "pytest-cov>=6.0",
-    "pytest-django>=4.10",
+    "pytest-django>=4.14.0",
     "ruff>=0.14",
     "ty>=0.0.1a1",
 ]
