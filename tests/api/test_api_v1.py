@@ -305,6 +305,90 @@ def test_job_status_succeeded_includes_solution_result(client: Client) -> None:
     assert data["result"]["solution_status"] == Puzzle.SolutionStatus.SOLVED_UNIQUE
 
 
+def _create_failed_job(*, status: str, error_message: str) -> SolveJob:
+    """Create a terminal solve job with the given status and stored error text.
+
+    Args:
+        status: ``SolveJob.Status`` value to assign.
+        error_message: Raw error text stored on the job.
+
+    Returns:
+        The persisted :class:`SolveJob`.
+    """
+    puzzle = Puzzle.objects.create(
+        variant=Puzzle.Variant.CLASSIC,
+        givens=CLASSIC_EASY.to_string(),
+        cages_json=[],
+        canonical_hash=CLASSIC_EASY.canonical_hash(),
+    )
+    return SolveJob.objects.create(
+        puzzle=puzzle,
+        mode=SolveJob.Mode.SOLVE,
+        status=status,
+        error_message=error_message,
+        duration_ms=1.0,
+    )
+
+
+@pytest.mark.django_db
+def test_job_status_failed_hides_raw_exception_text(client: Client) -> None:
+    """Verify raw exception text stored on a failed job is not exposed by the API."""
+    leaked = "FileNotFoundError: /srv/app/secret/path.py line 42"
+    job = _create_failed_job(status=SolveJob.Status.FAILED, error_message=leaked)
+
+    response = client.get(f"/api/v1/jobs/{job.job_token}/")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == SolveJob.Status.FAILED
+    assert data["error_message"] == "Solve job failed due to an internal error."
+    assert "/srv/app" not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_job_status_timeout_with_unknown_text_returns_generic_timeout(client: Client) -> None:
+    """Verify an unrecognised timeout error is replaced with the generic timeout message."""
+    job = _create_failed_job(status=SolveJob.Status.TIMEOUT, error_message="internal detail")
+
+    response = client.get(f"/api/v1/jobs/{job.job_token}/")
+    assert response.status_code == 200
+    assert response.json()["error_message"] == "Solver exceeded time budget."
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (SolveJob.Status.TIMEOUT, "Solver exceeded time budget."),
+        (SolveJob.Status.FAILED, "Concurrent background job limit exceeded."),
+    ],
+)
+def test_job_status_passes_through_known_safe_messages(
+    client: Client, status: str, message: str
+) -> None:
+    """Verify application-authored job error messages are returned unchanged.
+
+    Args:
+        client: Django test client.
+        status: Job status to create.
+        message: Known safe error message stored on the job.
+    """
+    job = _create_failed_job(status=status, error_message=message)
+
+    response = client.get(f"/api/v1/jobs/{job.job_token}/")
+    assert response.status_code == 200
+    assert response.json()["error_message"] == message
+
+
+@pytest.mark.django_db
+def test_job_status_without_error_returns_empty_message(client: Client) -> None:
+    """Verify a job with no stored error reports an empty ``error_message``."""
+    job = _create_failed_job(status=SolveJob.Status.RUNNING, error_message="")
+
+    response = client.get(f"/api/v1/jobs/{job.job_token}/")
+    assert response.status_code == 200
+    assert response.json()["error_message"] == ""
+
+
 @pytest.mark.django_db
 def test_job_status_unknown_token_returns_404_problem_json(client: Client) -> None:
     """Verify GET /api/v1/jobs/<unknown>/ returns HTTP 404 RFC 9457 problem+json."""
