@@ -27,7 +27,7 @@ RUN npm run build
 # =============================================================================
 # Stage 2: Python Dependency Builder (Python 3.14 + uv)
 # =============================================================================
-FROM python:3.14-slim AS python-builder
+FROM python:3.15-slim AS python-builder
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # =============================================================================
 # Stage 3: Hardened Non-Root Runtime (Python 3.14-slim + Gunicorn + WhiteNoise)
 # =============================================================================
-FROM python:3.14-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
