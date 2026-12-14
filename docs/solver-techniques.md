@@ -328,8 +328,7 @@ Follow these steps to add a new composable rule modifier (for example, `DISJOINT
          def extra_houses(self) -> tuple[tuple[int, ...], ...]:
              return _DISJOINT_GROUP_HOUSES
 
-         def validate_givens(self, grid: Sequence[int]) -> tuple[str, ...]:
-             ...
+         def validate_givens(self, grid: Sequence[int]) -> tuple[str, ...]: ...
      ```
    - Register the singleton instance in `CONSTRAINT_REGISTRY` and add the class name to `__all__` in `constraints.py`.
 
