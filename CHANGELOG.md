@@ -11,10 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Community and governance documentation: `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
 
-### Security
-
-- OCR upload errors now return fixed, user-facing messages per error code instead of raw exception text (CodeQL alert #3).
-
 ## [1.0.0] - 2026-12-14
 
 Initial production-ready release delivering Epics 1 through 7 of the Sudoku & Killer Sudoku Solver platform.
