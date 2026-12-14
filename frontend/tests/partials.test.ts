@@ -11,6 +11,7 @@ import {
   initPartialTriggers,
   PARTIAL_REQUEST_HEADER,
   PartialRequestError,
+  requestPartial,
   swapPartial,
 } from "../src/partials";
 
@@ -172,6 +173,75 @@ describe("fetchPartial", () => {
     await expect(fetchPartial("/puzzles/solve/", { method: "POST" })).rejects.toBeInstanceOf(
       PartialRequestError,
     );
+  });
+
+  it("does not attach the response body to PartialRequestError", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response("<b>secret body</b>", { status: 500, statusText: "Server Error" }),
+    );
+
+    const error: unknown = await fetchPartial("/puzzles/solve/").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PartialRequestError);
+    expect(Object.values(error as object)).not.toContain("<b>secret body</b>");
+    expect((error as Error).message).not.toContain("secret body");
+  });
+});
+
+describe("requestPartial", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDocumentCookies();
+  });
+
+  it("resolves with ok status and HTML on 2xx responses", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("<p>done</p>", { status: 200, statusText: "OK" }),
+    );
+
+    await expect(requestPartial("/puzzles/solve/", { method: "POST" })).resolves.toEqual({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      html: "<p>done</p>",
+    });
+  });
+
+  it("resolves (does not throw) with the error partial on non-2xx responses", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response('<div role="alert">Invalid puzzle</div>', {
+        status: 400,
+        statusText: "Bad Request",
+      }),
+    );
+
+    await expect(requestPartial("/puzzles/solve/", { method: "POST" })).resolves.toEqual({
+      ok: false,
+      status: 400,
+      statusText: "Bad Request",
+      html: '<div role="alert">Invalid puzzle</div>',
+    });
+  });
+
+  it("attaches partial request and CSRF headers like fetchPartial", async () => {
+    document.cookie = `${CSRF_COOKIE_NAME}=request-token; path=/`;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("", { status: 200 }));
+
+    await requestPartial("/puzzles/hint/", { method: "POST" });
+
+    const [, init] = requireFirstCall(fetchSpy.mock.calls);
+    const headers = new Headers(init?.headers);
+    expect(headers.get(PARTIAL_REQUEST_HEADER)).toBe("true");
+    expect(headers.get(CSRF_HEADER)).toBe("request-token");
+    expect(init?.credentials).toBe("same-origin");
+  });
+
+  it("rejects when the network request fails", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+
+    await expect(requestPartial("/puzzles/solve/")).rejects.toBeInstanceOf(TypeError);
   });
 });
 
