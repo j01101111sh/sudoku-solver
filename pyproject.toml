@@ -16,7 +16,7 @@ dependencies = [
     "psycopg[binary]>=3.3.10",
     "redis>=5.2",
     "rq>=2.5",
-    "whitenoise>=6.8",
+    "whitenoise>=6.12.0",
 ]
 
 [project.scripts]
