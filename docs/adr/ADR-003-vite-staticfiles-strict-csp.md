@@ -16,7 +16,7 @@ Combine **Vite 8** (Rolldown bundler) + **TypeScript 7.0** + **Tailwind CSS v4**
 
 1. **Build pipeline (`frontend/vite.config.ts`)**:
    - Production builds (`npm run build`) emit content-hashed ES modules, CSS bundles, and `.vite/manifest.json` into `src/static_build/` with `base: "/static/"`.
-   - The multi-stage `Dockerfile` builds frontend assets in the `node:22-slim` stage (scanning `src/templates/` for Tailwind v4 utility classes), copies `src/static_build/` into the `python:3.14-slim` runtime stage, and runs `manage.py collectstatic --noinput` as non-root `appuser`.
+   - The multi-stage `Dockerfile` builds frontend assets in the `node:22-slim` stage (scanning `src/templates/` for Tailwind v4 utility classes), copies `src/static_build/` into the `python:3.15-slim` runtime stage, and runs `manage.py collectstatic --noinput` as non-root `appuser`.
 2. **Template integration (`{% vite_asset "src/main.ts" %}`)**:
    - In production (`VITE_DEV_MODE=false`), `vite_asset` reads and caches `.vite/manifest.json`, resolves CSS and JS URLs through Django's `static()` storage (WhiteNoise), and attaches `nonce="{{ csp_nonce }}"` to every emitted `<script type="module">` and `<link rel="stylesheet">` tag.
    - In local development (`VITE_DEV_MODE=true`), `vite_asset` emits nonce-bearing module tags pointing to `VITE_DEV_SERVER_URL` (`/@vite/client` and the entry module) for instant HMR.
