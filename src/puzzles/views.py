@@ -78,7 +78,7 @@ from sudoku_engine.solver import is_valid_solution, solve_puzzle
 logger = logging.getLogger(__name__)
 
 _PLATFORM_FEATURES: tuple[str, ...] = (
-    "Python 3.14 & Django 6.0",
+    "Python 3.15 & Django 6.0",
     "Native CSP Middleware & Nonces",
     "Django 6.0 Template Partials",
     "Django 6.0 Background Tasks",

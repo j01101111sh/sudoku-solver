@@ -1,6 +1,6 @@
 # System Architecture
 
-This document describes the high-level architecture, component boundaries, request/task data flows, and core design decisions of the **Sudoku & Killer Sudoku Solver** platform (Python 3.14, Django 6.0, PostgreSQL 17, Redis 7, TypeScript 7.0, Tailwind CSS v4, and Vite 8).
+This document describes the high-level architecture, component boundaries, request/task data flows, and core design decisions of the **Sudoku & Killer Sudoku Solver** platform (Python 3.15, Django 6.0, PostgreSQL 17, Redis 7, TypeScript 7.0, Tailwind CSS v4, and Vite 8).
 
 ---
 
