@@ -1573,6 +1573,33 @@ def daily_submit_view(request: HttpRequest) -> HttpResponse:
     )
 
 
+# Fixed, user-facing messages for each OCR validation error code. Responses are
+# built from this table instead of the exception text so that internal details
+# never leak to clients (CodeQL py/stack-trace-exposure).
+_OCR_ERROR_DETAILS: dict[str, str] = {
+    "empty_image": "Uploaded image file is empty.",
+    "invalid_image_format": (
+        "Unsupported or invalid image format. Upload a valid PNG, JPEG, or WebP image."
+    ),
+}
+_OCR_GENERIC_ERROR_DETAIL = "The uploaded image could not be processed."
+
+
+def _public_ocr_error_detail(error_code: str, *, max_bytes: int) -> str:
+    """Return a safe, user-facing message for an OCR validation error code.
+
+    Args:
+        error_code: Machine-readable error slug from :class:`OCRValidationError`.
+        max_bytes: Configured maximum upload size, used for ``image_too_large``.
+
+    Returns:
+        A static message that never includes exception text.
+    """
+    if error_code == "image_too_large":
+        return f"Uploaded image exceeds the maximum size of {max_bytes} bytes."
+    return _OCR_ERROR_DETAILS.get(error_code, _OCR_GENERIC_ERROR_DETAIL)
+
+
 def _build_ocr_error_response(
     request: HttpRequest,
     *,
@@ -1646,10 +1673,12 @@ def ocr_import_view(request: HttpRequest) -> HttpResponse:
     try:
         temp_path, _fmt = stage_validated_ocr_image(raw_bytes)
     except OCRValidationError as exc:
+        # Log the full exception server-side; respond with a fixed message only.
+        logger.info("OCR upload rejected: %s", exc.error_code, exc_info=exc)
         return _build_ocr_error_response(
             request,
             error_code=exc.error_code,
-            detail=str(exc),
+            detail=_public_ocr_error_detail(exc.error_code, max_bytes=max_bytes),
             status=exc.status_code,
         )
 
