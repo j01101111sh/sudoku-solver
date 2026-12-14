@@ -16,6 +16,7 @@ from api.models import KEY_PREFIX_LENGTH, RAW_KEY_PREFIX, APIKey
 from api.problem import PROBLEM_JSON_CONTENT_TYPE
 from puzzles.models import Puzzle, SolveJob
 from puzzles.services.solver_service import grid_to_string
+from sudoku_engine.exceptions import SolverTimeoutError
 from tests.sudoku_engine.fixtures import (
     CLASSIC_EASY,
     CLASSIC_EASY_SOLUTION,
@@ -595,6 +596,85 @@ def test_generate_invalid_parameters_returns_400_problem_json(client: Client) ->
         content_type="application/json",
     )
     _assert_problem_json(response, expected_status=400, expect_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Exception details must never leak into problem responses (CodeQL alert #1)
+# ---------------------------------------------------------------------------
+
+_INTERNAL_EXCEPTION_TEXT = "internal-only-detail /srv/app/engine.py line 42"
+
+
+@pytest.mark.django_db
+def test_killer_combinations_out_of_range_reports_field_errors(client: Client) -> None:
+    """Verify out-of-range size and sum are rejected by the view with per-field errors."""
+    response = client.get("/api/v1/killer/combinations/?size=12&sum=99")
+    body = _assert_problem_json(response, expected_status=400, expect_errors=True)
+
+    assert any("'size'" in error for error in body["errors"])
+    assert any("'sum'" in error for error in body["errors"])
+
+
+@pytest.mark.django_db
+def test_killer_combinations_engine_value_error_is_not_exposed(
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify an engine ValueError yields a generic 400 without the exception text."""
+
+    def _raise(*args: object, **kwargs: object) -> tuple[tuple[int, ...], ...]:
+        """Simulate the engine rejecting parameters with an internal message."""
+        raise ValueError(_INTERNAL_EXCEPTION_TEXT)
+
+    monkeypatch.setattr("api.views.get_cage_combinations", _raise)
+    response = client.get("/api/v1/killer/combinations/?size=2&sum=5")
+
+    _assert_problem_json(response, expected_status=400)
+    assert _INTERNAL_EXCEPTION_TEXT not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_generate_timeout_is_not_exposed(
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a generation timeout yields a generic 504 without the exception text."""
+
+    def _raise(*args: object, **kwargs: object) -> object:
+        """Simulate the generator timing out with an internal message."""
+        raise SolverTimeoutError(_INTERNAL_EXCEPTION_TEXT)
+
+    monkeypatch.setattr("api.views.generate_classic_puzzle", _raise)
+    response = client.post(
+        "/api/v1/generate/",
+        data=json.dumps({"variant": "classic", "difficulty": "easy"}),
+        content_type="application/json",
+    )
+
+    _assert_problem_json(response, expected_status=504)
+    assert _INTERNAL_EXCEPTION_TEXT not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_generate_engine_value_error_is_not_exposed(
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify a generator ValueError yields a generic 400 without the exception text."""
+
+    def _raise(*args: object, **kwargs: object) -> object:
+        """Simulate the generator rejecting parameters with an internal message."""
+        raise ValueError(_INTERNAL_EXCEPTION_TEXT)
+
+    monkeypatch.setattr("api.views.generate_killer_puzzle", _raise)
+    response = client.post(
+        "/api/v1/generate/",
+        data=json.dumps({"variant": "killer", "difficulty": "easy"}),
+        content_type="application/json",
+    )
+
+    _assert_problem_json(response, expected_status=400)
+    assert _INTERNAL_EXCEPTION_TEXT not in response.content.decode()
 
 
 # ---------------------------------------------------------------------------

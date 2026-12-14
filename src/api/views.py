@@ -222,32 +222,32 @@ def _parse_puzzle_from_data(
     return puzzle, []
 
 
-def _parse_digit_csv(raw_value: str, *, field_name: str) -> tuple[int, ...]:
+def _parse_digit_csv(raw_value: str, *, field_name: str) -> tuple[tuple[int, ...], str | None]:
     """Parse a comma-separated string of Sudoku digits (1..9) into a sorted tuple.
+
+    Validation failures are reported as a client-facing message built only from
+    the request input, never from exception text, so that internal exception
+    details cannot leak into API responses.
 
     Args:
         raw_value: Raw query string such as ``"1,3,5"`` or ``""``.
         field_name: Query parameter name for error messages.
 
     Returns:
-        Sorted tuple of distinct integer digits in ``1..9``.
-
-    Raises:
-        ValueError: If any token is not an integer between 1 and 9.
+        ``(digits, None)`` with a sorted tuple of distinct digits in ``1..9`` on
+        success, or ``((), message)`` when any token is invalid.
     """
     tokens = [token.strip() for token in raw_value.split(",") if token.strip()]
     parsed: set[int] = set()
     for token in tokens:
         try:
             digit = int(token)
-        except ValueError as exc:
-            msg = f"Invalid digit {token!r} in '{field_name}'; expected integers 1 through 9."
-            raise ValueError(msg) from exc
+        except ValueError:
+            return (), f"Invalid digit {token!r} in '{field_name}'; expected integers 1 through 9."
         if not (1 <= digit <= 9):
-            msg = f"Digit {digit} in '{field_name}' must be between 1 and 9."
-            raise ValueError(msg)
+            return (), f"Digit {digit} in '{field_name}' must be between 1 and 9."
         parsed.add(digit)
-    return tuple(sorted(parsed))
+    return tuple(sorted(parsed)), None
 
 
 @csrf_exempt
@@ -592,6 +592,9 @@ def killer_combinations(request: HttpRequest) -> JsonResponse:
             size = int(raw_size)
         except ValueError:
             errors.append(f"Invalid 'size' value {raw_size!r}; expected an integer 1..9.")
+        else:
+            if not (1 <= size <= 9):
+                errors.append(f"Invalid 'size' value {size}; expected an integer 1..9.")
 
     if not raw_sum:
         errors.append("Query parameter 'sum' is required (integer 1..45).")
@@ -600,16 +603,17 @@ def killer_combinations(request: HttpRequest) -> JsonResponse:
             target_sum = int(raw_sum)
         except ValueError:
             errors.append(f"Invalid 'sum' value {raw_sum!r}; expected an integer 1..45.")
+        else:
+            if not (1 <= target_sum <= 45):
+                errors.append(f"Invalid 'sum' value {target_sum}; expected an integer 1..45.")
 
-    try:
-        include_digits = _parse_digit_csv(raw_include, field_name="include")
-    except ValueError as exc:
-        errors.append(str(exc))
+    include_digits, include_error = _parse_digit_csv(raw_include, field_name="include")
+    if include_error is not None:
+        errors.append(include_error)
 
-    try:
-        exclude_digits = _parse_digit_csv(raw_exclude, field_name="exclude")
-    except ValueError as exc:
-        errors.append(str(exc))
+    exclude_digits, exclude_error = _parse_digit_csv(raw_exclude, field_name="exclude")
+    if exclude_error is not None:
+        errors.append(exclude_error)
 
     if errors or size is None or target_sum is None:
         return problem_response(
@@ -627,13 +631,19 @@ def killer_combinations(request: HttpRequest) -> JsonResponse:
             include=include_digits,
             exclude=exclude_digits,
         )
-    except ValueError as exc:
+    except ValueError:
+        # Inputs are pre-validated above, so this is unexpected. Log the details
+        # server-side and return a generic message instead of the exception text.
+        logger.warning(
+            "API killer combinations rejected parameters",
+            exc_info=True,
+            extra={"event": "api_combinations_invalid"},
+        )
         return problem_response(
             status=400,
             title="Invalid Query Parameters",
-            detail=str(exc),
+            detail="One or more Killer combination query parameters are invalid.",
             problem_type="https://sudoku-solver.dev/problems/invalid-parameter",
-            errors=[str(exc)],
         )
 
     response = JsonResponse(
@@ -745,9 +755,10 @@ def generate(request: HttpRequest) -> JsonResponse:
                 symmetric=symmetric,
                 seed=seed,
             )
-    except SolverTimeoutError as exc:
+    except SolverTimeoutError:
         logger.warning(
             "API puzzle generation timed out",
+            exc_info=True,
             extra={
                 "event": "api_generate_timeout",
                 "variant": variant.value,
@@ -757,14 +768,24 @@ def generate(request: HttpRequest) -> JsonResponse:
         return problem_response(
             status=504,
             title="Gateway Timeout",
-            detail=str(exc),
+            detail="Puzzle generation timed out at the requested difficulty; please retry.",
             problem_type="https://sudoku-solver.dev/problems/generation-timeout",
         )
-    except ValueError as exc:
+    except ValueError:
+        # Parameters are pre-validated above; keep exception details in the logs only.
+        logger.warning(
+            "API puzzle generation rejected parameters",
+            exc_info=True,
+            extra={
+                "event": "api_generate_invalid",
+                "variant": variant.value,
+                "difficulty": difficulty.value,
+            },
+        )
         return problem_response(
             status=400,
             title="Invalid Generation Parameters",
-            detail=str(exc),
+            detail="One or more puzzle generation parameters are invalid.",
             problem_type="https://sudoku-solver.dev/problems/invalid-parameter",
         )
 
