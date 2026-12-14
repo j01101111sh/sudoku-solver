@@ -9,6 +9,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 from config.settings.base import build_csp_policy, env_bool, env_list
+from config.settings.test import _redis_url_for_xdist_worker
 
 
 def test_env_bool_and_env_list_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,3 +90,27 @@ def test_prod_settings_requires_secret_key_and_enforces_hardening(
     assert r"^healthz/$" in prod_mod.SECURE_REDIRECT_EXEMPT
     assert prod_mod.X_FRAME_OPTIONS == "DENY"
     sys.modules.pop("config.settings.prod", None)
+
+
+@pytest.mark.parametrize(
+    ("redis_url", "worker_id", "expected"),
+    [
+        ("redis://localhost:6379/0", None, "redis://localhost:6379/0"),
+        ("redis://localhost:6379/0", "", "redis://localhost:6379/0"),
+        ("redis://localhost:6379/0", "gw0", "redis://localhost:6379/0"),
+        ("redis://localhost:6379/0", "gw3", "redis://localhost:6379/3"),
+        ("redis://localhost:6379", "gw2", "redis://localhost:6379/2"),
+        ("redis://:pw@cache:6379/4", "gw1", "redis://:pw@cache:6379/5"),
+    ],
+)
+def test_redis_url_for_xdist_worker_assigns_one_database_per_worker(
+    redis_url: str, worker_id: str | None, expected: str
+) -> None:
+    """Verify each xdist worker gets its own Redis database, offset from the base URL's."""
+    assert _redis_url_for_xdist_worker(redis_url, worker_id) == expected
+
+
+def test_redis_url_for_xdist_worker_rejects_database_beyond_redis_default_count() -> None:
+    """Verify a worker that would need Redis database 16 or higher fails loudly."""
+    with pytest.raises(ImproperlyConfigured, match="gw15"):
+        _redis_url_for_xdist_worker("redis://localhost:6379/1", "gw15")

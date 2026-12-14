@@ -115,7 +115,7 @@ uv run ruff format --check .
 # Python strict static type checking
 uv run ty check
 
-# Python unit, integration & benchmark test suite
+# Python unit, integration & benchmark test suite (parallel via pytest-xdist; add `-n 0` to run serially)
 uv run pytest
 
 # Frontend TypeScript 7.0 typecheck, Vitest unit tests & production build
