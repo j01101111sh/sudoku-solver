@@ -223,6 +223,53 @@ function readJsonScript<T>(root: Document | Element, id: string): T | null {
 }
 
 /**
+ * Normalizes an untrusted URL string into a safe, same-origin, root-relative path.
+ *
+ * Used before assigning server- or DOM-provided URLs to `href` attributes so that
+ * `javascript:`, `data:`, protocol-relative, and cross-origin URLs can never be
+ * injected. Each path segment is re-encoded with `encodeURIComponent`, and any
+ * query string or fragment is dropped.
+ *
+ * @param raw - Untrusted URL or path (e.g. `"/p/abc123/print/"`).
+ * @param origin - Origin the URL must resolve to; defaults to the current page origin.
+ * @returns Root-relative path such as `"/p/abc123/print/"`, or `null` when unsafe or invalid.
+ */
+export function toSafeSameOriginPath(
+  raw: string,
+  origin: string = window.location.origin,
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, origin);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.origin !== origin
+  ) {
+    return null;
+  }
+
+  let safePath: string;
+  try {
+    safePath = parsed.pathname
+      .split("/")
+      .map((segment) => encodeURIComponent(decodeURIComponent(segment)))
+      .join("/");
+  } catch {
+    // Malformed percent-encoding in a segment
+    return null;
+  }
+
+  // Reject protocol-relative results ("//host/...") which would leave the origin
+  if (!safePath.startsWith("/") || safePath.startsWith("//")) {
+    return null;
+  }
+  return safePath;
+}
+
+/**
  * Checks whether an event target is an interactive text/form control where
  * global board keyboard shortcuts should not intercept typing.
  *
@@ -1283,8 +1330,10 @@ export function initSudokuWorkspace(root: Document = document): () => void {
       }
       shareOutputEl.classList.remove("hidden");
     }
-    if (printLinkEl !== null && printPath !== null && printPath.length > 0) {
-      printLinkEl.href = printPath;
+    // printPath may originate from DOM-embedded JSON, so only same-origin paths reach href
+    const safePrintPath = printPath !== null ? toSafeSameOriginPath(printPath) : null;
+    if (printLinkEl !== null && safePrintPath !== null) {
+      printLinkEl.href = safePrintPath;
       printLinkEl.classList.remove("hidden");
     }
   };
