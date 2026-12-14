@@ -55,6 +55,42 @@ _VALID_SOLVE_MODES: Final[frozenset[str]] = frozenset(
     }
 )
 
+# Job error messages written by application code itself (never derived from
+# exception text). Only these are echoed verbatim to API clients; anything
+# else stored on ``SolveJob.error_message`` (for example ``str(exc)`` from a
+# crashed worker) is replaced with a generic message to avoid leaking
+# internal details such as file paths or stack fragments.
+_PUBLIC_JOB_ERROR_MESSAGES: Final[tuple[str, ...]] = (
+    "Solver exceeded time budget.",
+    "Concurrent background job limit exceeded.",
+)
+_GENERIC_JOB_FAILURE_MESSAGE: Final[str] = "Solve job failed due to an internal error."
+_GENERIC_JOB_TIMEOUT_MESSAGE: Final[str] = "Solver exceeded time budget."
+
+
+def _public_job_error_message(job: SolveJob) -> str:
+    """Return a client-safe error message for a solve job.
+
+    Known application-authored messages are passed through as constants;
+    any other stored error text is replaced with a generic message keyed on
+    the job status, so raw exception text never reaches the response.
+
+    Args:
+        job: Solve job whose error state is being reported.
+
+    Returns:
+        Empty string when the job has no error, otherwise a safe message.
+    """
+    if not job.error_message:
+        return ""
+    for message in _PUBLIC_JOB_ERROR_MESSAGES:
+        if job.error_message == message:
+            # Return the constant (not the stored value) so no stored text flows out.
+            return message
+    if job.status == SolveJob.Status.TIMEOUT:
+        return _GENERIC_JOB_TIMEOUT_MESSAGE
+    return _GENERIC_JOB_FAILURE_MESSAGE
+
 
 def _get_max_payload_bytes() -> int:
     """Return the maximum permitted API request body size in bytes.
@@ -358,7 +394,7 @@ def job_status(request: HttpRequest, job_token: str) -> JsonResponse:
         "status": job.status,
         "is_terminal": job.is_terminal,
         "duration_ms": job.duration_ms,
-        "error_message": job.error_message,
+        "error_message": _public_job_error_message(job),
     }
     if job.status == SolveJob.Status.SUCCEEDED:
         puzzle = job.puzzle
