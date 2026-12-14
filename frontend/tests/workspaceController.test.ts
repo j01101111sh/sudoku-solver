@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   initCombinationCalculator,
   initSudokuWorkspace,
+  toSafeSameOriginPath,
 } from "../src/sudoku/workspaceController";
 
 /** Valid 81-character solved Classic Sudoku grid used across solver tests. */
@@ -1174,3 +1175,91 @@ describe("workspaceController Epic 6 Variant Modifiers and OCR Upload", () => {
 });
 
 
+
+describe("toSafeSameOriginPath", () => {
+  const origin = "https://sudoku.example";
+
+  it("keeps same-origin root-relative and absolute paths", () => {
+    /** Verifies legitimate server-generated paths pass through unchanged. */
+    expect(toSafeSameOriginPath("/p/abc123xyz/print/", origin)).toBe("/p/abc123xyz/print/");
+    expect(toSafeSameOriginPath(`${origin}/p/abc/print/`, origin)).toBe("/p/abc/print/");
+  });
+
+  it("rejects script, data, protocol-relative, and cross-origin URLs", () => {
+    /** Verifies dangerous schemes and foreign origins never produce an href. */
+    expect(toSafeSameOriginPath("javascript:alert(1)", origin)).toBeNull();
+    expect(toSafeSameOriginPath("JaVaScRiPt:alert(1)", origin)).toBeNull();
+    expect(toSafeSameOriginPath("data:text/html,<script>alert(1)</script>", origin)).toBeNull();
+    expect(toSafeSameOriginPath("//evil.example/print/", origin)).toBeNull();
+    expect(toSafeSameOriginPath("https://evil.example/print/", origin)).toBeNull();
+    expect(toSafeSameOriginPath("/.//evil.example/print/", origin)).toBeNull();
+  });
+
+  it("drops query strings and fragments and re-encodes path segments", () => {
+    /** Verifies only an encoded pathname survives normalization. */
+    expect(toSafeSameOriginPath("/p/abc/print/?x=1#frag", origin)).toBe("/p/abc/print/");
+    expect(toSafeSameOriginPath('/p/a"b<c>/print/', origin)).toBe("/p/a%22b%3Cc%3E/print/");
+  });
+});
+
+describe("workspaceController print link hardening", () => {
+  let cleanup: (() => void) | null = null;
+
+  beforeEach(() => {
+    document.cookie = "csrftoken=test-csrf-token; path=/";
+    localStorage.clear();
+    mountWorkspaceFixture();
+  });
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    localStorage.clear();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it("does not assign a javascript: print_url from embedded JSON to the print link", () => {
+    /** Verifies DOM-embedded payload text cannot inject a script URL into href. */
+    mountEpic5WorkspaceControls({
+      initialMode: "solver",
+      initialPuzzle: {
+        slug: "evil",
+        variant: "classic",
+        difficulty: "easy",
+        grid: "0".repeat(81),
+        cages: [],
+        print_url: "javascript:alert(1)",
+      },
+    });
+    const printLink = document.querySelector<HTMLAnchorElement>("[data-print-link]");
+    printLink?.classList.add("hidden");
+
+    cleanup = initSudokuWorkspace(document);
+
+    expect(printLink?.getAttribute("href")).toBe("#");
+    expect(printLink?.classList.contains("hidden")).toBe(true);
+  });
+
+  it("assigns a same-origin print_url from embedded JSON to the print link", () => {
+    /** Verifies legitimate embedded print paths are still applied and revealed. */
+    mountEpic5WorkspaceControls({
+      initialMode: "solver",
+      initialPuzzle: {
+        slug: "good",
+        variant: "classic",
+        difficulty: "easy",
+        grid: "0".repeat(81),
+        cages: [],
+        print_url: "/p/good/print/",
+      },
+    });
+    const printLink = document.querySelector<HTMLAnchorElement>("[data-print-link]");
+    printLink?.classList.add("hidden");
+
+    cleanup = initSudokuWorkspace(document);
+
+    expect(printLink?.getAttribute("href")).toBe("/p/good/print/");
+    expect(printLink?.classList.contains("hidden")).toBe(false);
+  });
+});
