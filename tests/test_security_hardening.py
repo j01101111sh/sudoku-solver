@@ -124,6 +124,9 @@ def _extract_csp_nonce(csp_header: str) -> str | None:
     return match.group(1) if match else None
 
 
+# Django runs model field checks against every configured database. On SQLite,
+# JSONField support is detected by opening a cursor, so the test needs DB access.
+@pytest.mark.django_db
 def test_django_deploy_check_passes_with_zero_warnings_under_prod_settings() -> None:
     """Verify Django deploy system checks emit zero warnings under production hardening."""
     strong_secret_key = secrets.token_urlsafe(50)
