@@ -1,0 +1,14 @@
+name: "Sudoku Solver CodeQL Config"
+
+queries:
+  - uses: security-extended
+
+paths:
+  - src
+  - frontend/src
+
+paths-ignore:
+  - tests
+  - frontend/tests
+  - src/static_build
+  - docs
