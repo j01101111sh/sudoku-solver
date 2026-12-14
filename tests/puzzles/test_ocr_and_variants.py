@@ -238,6 +238,45 @@ def test_ocr_upload_rejects_spoofed_png_with_html_returns_400(client: Client) ->
 
 
 @pytest.mark.django_db
+def test_ocr_upload_error_detail_does_not_expose_exception_text(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify OCR validation errors return a fixed message, not the exception text."""
+
+    def _raise_validation_error(_raw: bytes) -> tuple[Path, str]:
+        """Raise an OCRValidationError carrying sensitive internal text."""
+        raise OCRValidationError(
+            "secret internal path /tmp/sudoku_ocr_abc.png",
+            error_code="unexpected_code",
+        )
+
+    monkeypatch.setattr("puzzles.views.stage_validated_ocr_image", _raise_validation_error)
+    upload = SimpleUploadedFile("sudoku.png", _make_sample_png(), content_type="image/png")
+    response = client.post("/import/ocr/", data={"image": upload})
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body == {
+        "error": "unexpected_code",
+        "detail": "The uploaded image could not be processed.",
+    }
+    assert "secret" not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_ocr_upload_invalid_format_returns_fixed_detail(client: Client) -> None:
+    """Verify an invalid image format returns the documented user-facing message."""
+    spoofed = SimpleUploadedFile("sudoku.png", b"not an image", content_type="image/png")
+    response = client.post("/import/ocr/", data={"image": spoofed})
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "invalid_image_format",
+        "detail": "Unsupported or invalid image format. Upload a valid PNG, JPEG, or WebP image.",
+    }
+
+
+@pytest.mark.django_db
 @override_settings(MAX_OCR_IMAGE_BYTES=128)
 def test_ocr_upload_rejects_oversized_image_returns_413(client: Client) -> None:
     """Verify POST /import/ocr/ rejects images exceeding MAX_OCR_IMAGE_BYTES with HTTP 413."""
