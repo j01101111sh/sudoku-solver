@@ -11,7 +11,7 @@ import {
   CSRF_HEADER,
   fetchPartial,
   getCookie,
-  PartialRequestError,
+  requestPartial,
   showToast,
   swapPartial,
 } from "../partials";
@@ -2263,7 +2263,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     void (async (): Promise<void> => {
       try {
-        const html = await fetchPartial(solveUrl, {
+        const result = await requestPartial(solveUrl, {
           method: "POST",
           body: JSON.stringify(store.toPayload()),
           headers: { "Content-Type": "application/json" },
@@ -2271,19 +2271,22 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         if (isDisposed) {
           return;
         }
-        swapPartial(solveResultPanel, html);
-        hydrateSolveResultPanel(0);
-      } catch (error: unknown) {
+        if (result.ok) {
+          swapPartial(solveResultPanel, result.html);
+          hydrateSolveResultPanel(0);
+        } else {
+          // Error partials (e.g. validation banners) are rendered server-side.
+          if (result.html.trim().length > 0) {
+            swapPartial(solveResultPanel, result.html);
+          }
+          const message = `Solve request failed (${String(result.status)}).`;
+          showToast(message, "error", root);
+        }
+      } catch {
         if (isDisposed) {
           return;
         }
-        if (error instanceof PartialRequestError && error.responseText.trim().length > 0) {
-          swapPartial(solveResultPanel, error.responseText);
-        }
-        const message =
-          error instanceof PartialRequestError
-            ? `Solve request failed (${String(error.status)}).`
-            : "Network error while contacting solver.";
+        const message = "Network error while contacting solver.";
         showToast(message, "error", root);
       } finally {
         if (!isDisposed) {
@@ -2309,7 +2312,7 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     void (async (): Promise<void> => {
       try {
-        const html = await fetchPartial(hintUrl, {
+        const result = await requestPartial(hintUrl, {
           method: "POST",
           body: JSON.stringify({ ...store.toPayload(), hint_mode: hintMode }),
           headers: { "Content-Type": "application/json" },
@@ -2317,23 +2320,26 @@ export function initSudokuWorkspace(root: Document = document): () => void {
         if (isDisposed) {
           return;
         }
-        swapPartial(hintResultPanel, html);
-        if (hintMode === "next") {
-          hydrateHintPanel();
+        if (result.ok) {
+          swapPartial(hintResultPanel, result.html);
+          if (hintMode === "next") {
+            hydrateHintPanel();
+          } else {
+            hydrateWalkthroughPanel();
+          }
         } else {
-          hydrateWalkthroughPanel();
+          // Error partials (e.g. validation banners) are rendered server-side.
+          if (result.html.trim().length > 0) {
+            swapPartial(hintResultPanel, result.html);
+          }
+          const message = `Hint request failed (${String(result.status)}).`;
+          showToast(message, "error", root);
         }
-      } catch (error: unknown) {
+      } catch {
         if (isDisposed) {
           return;
         }
-        if (error instanceof PartialRequestError && error.responseText.trim().length > 0) {
-          swapPartial(hintResultPanel, error.responseText);
-        }
-        const message =
-          error instanceof PartialRequestError
-            ? `Hint request failed (${String(error.status)}).`
-            : "Network error while requesting hint.";
+        const message = "Network error while requesting hint.";
         showToast(message, "error", root);
       } finally {
         if (!isDisposed) {
@@ -2781,26 +2787,30 @@ export function initSudokuWorkspace(root: Document = document): () => void {
 
     void (async (): Promise<void> => {
       try {
-        const html = await fetchPartial(ocrUploadUrl, {
+        const result = await requestPartial(ocrUploadUrl, {
           method: "POST",
           body: formData,
         });
         if (isDisposed) {
           return;
         }
-        swapPartial(ocrResultPanel, html);
-        hydrateOcrResultPanel(0);
-      } catch (error: unknown) {
+        if (result.ok) {
+          swapPartial(ocrResultPanel, result.html);
+          hydrateOcrResultPanel(0);
+        } else {
+          // Error partials (e.g. validation banners) are rendered server-side.
+          if (result.html.trim().length > 0) {
+            swapPartial(ocrResultPanel, result.html);
+          }
+          const message = `OCR upload failed (${String(result.status)}).`;
+          announce(message);
+          showToast(message, "error", root);
+        }
+      } catch {
         if (isDisposed) {
           return;
         }
-        if (error instanceof PartialRequestError && error.responseText.trim().length > 0) {
-          swapPartial(ocrResultPanel, error.responseText);
-        }
-        const message =
-          error instanceof PartialRequestError
-            ? `OCR upload failed (${String(error.status)}).`
-            : "Network error while uploading image for OCR.";
+        const message = "Network error while uploading image for OCR.";
         announce(message);
         showToast(message, "error", root);
       } finally {

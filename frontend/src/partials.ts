@@ -25,7 +25,7 @@ export type HttpMethod =
   | "HEAD"
   | "OPTIONS";
 
-/** Options accepted by {@link fetchPartial}. */
+/** Options accepted by {@link requestPartial} and {@link fetchPartial}. */
 export interface PartialRequestOptions {
   /** HTTP method to send. Defaults to `"GET"`. */
   method?: HttpMethod;
@@ -58,25 +58,20 @@ export class PartialRequestError extends Error {
   /** Endpoint URL that failed to load. */
   public readonly url: string;
 
-  /** Optional raw response body returned alongside the non-2xx status. */
-  public readonly responseText: string;
-
   /**
    * Creates a new {@link PartialRequestError}.
    *
    * @param url - Requested partial endpoint URL.
    * @param status - HTTP response status code.
    * @param statusText - HTTP response status text.
-   * @param responseText - Optional response body text.
    */
-  public constructor(url: string, status: number, statusText: string, responseText = "") {
+  public constructor(url: string, status: number, statusText: string) {
     const detail = statusText.length > 0 ? `${status} ${statusText}` : `${status}`;
     super(`Partial request to "${url}" failed with HTTP ${detail}`);
     this.name = "PartialRequestError";
     this.url = url;
     this.status = status;
     this.statusText = statusText;
-    this.responseText = responseText;
   }
 }
 
@@ -157,7 +152,30 @@ export function getCookie(name: string, cookieString?: string): string | null {
 }
 
 /**
- * Fetches an HTML fragment from a Django 6.0 template partial endpoint.
+ * Outcome of a partial request that resolved with an HTTP response, whatever its status.
+ */
+export interface PartialResponse {
+  /** `true` when the server answered with a 2xx status. */
+  readonly ok: boolean;
+
+  /** HTTP status code returned by the server. */
+  readonly status: number;
+
+  /** HTTP status reason phrase returned by the server. */
+  readonly statusText: string;
+
+  /** Server-rendered HTML fragment (a success partial or an error partial). */
+  readonly html: string;
+}
+
+/**
+ * Requests an HTML fragment from a Django 6.0 template partial endpoint without
+ * treating non-2xx statuses as exceptions.
+ *
+ * Use this when the server renders an error partial (e.g. a 400 validation banner)
+ * that should be swapped into the page. Returning the body as a normal value keeps
+ * server markup out of exception objects, so error-handling code never feeds
+ * exception text into an HTML sink.
  *
  * Always attaches `X-Partial-Request: true` and `credentials: "same-origin"`.
  * On non-safe methods (`POST`, `PUT`, `PATCH`, `DELETE`), automatically reads
@@ -165,13 +183,13 @@ export function getCookie(name: string, cookieString?: string): string | null {
  *
  * @param url - Endpoint URL returning a Django template partial HTML fragment.
  * @param options - Optional HTTP method, payload, headers, signal, or cookie overrides.
- * @returns Promise resolving to the returned HTML string.
- * @throws {PartialRequestError} When the server responds with a non-2xx HTTP status.
+ * @returns Promise resolving to the response status and HTML body.
+ * @throws {TypeError} When the network request itself fails (rejected `fetch`).
  */
-export async function fetchPartial(
+export async function requestPartial(
   url: string,
   options?: PartialRequestOptions,
-): Promise<string> {
+): Promise<PartialResponse> {
   const method: HttpMethod = options?.method ?? "GET";
   const headers = new Headers(options?.headers);
   headers.set(PARTIAL_REQUEST_HEADER, "true");
@@ -207,12 +225,36 @@ export async function fetchPartial(
   }
 
   const response = await fetch(url, requestInit);
-  const responseText = await response.text();
-  if (!response.ok) {
-    throw new PartialRequestError(url, response.status, response.statusText, responseText);
+  const html = await response.text();
+  return {
+    ok: response.ok,
+    status: response.status,
+    statusText: response.statusText,
+    html,
+  };
+}
+
+/**
+ * Fetches an HTML fragment from a Django 6.0 template partial endpoint.
+ *
+ * Shares request behaviour with {@link requestPartial} but rejects on non-2xx
+ * statuses. The response body is intentionally not attached to the thrown error.
+ *
+ * @param url - Endpoint URL returning a Django template partial HTML fragment.
+ * @param options - Optional HTTP method, payload, headers, signal, or cookie overrides.
+ * @returns Promise resolving to the returned HTML string.
+ * @throws {PartialRequestError} When the server responds with a non-2xx HTTP status.
+ */
+export async function fetchPartial(
+  url: string,
+  options?: PartialRequestOptions,
+): Promise<string> {
+  const result = await requestPartial(url, options);
+  if (!result.ok) {
+    throw new PartialRequestError(url, result.status, result.statusText);
   }
 
-  return responseText;
+  return result.html;
 }
 
 /**
