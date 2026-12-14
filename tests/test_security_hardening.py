@@ -149,6 +149,9 @@ def test_django_deploy_check_passes_with_zero_warnings_under_prod_settings() -> 
         SECURE_REFERRER_POLICY="strict-origin-when-cross-origin",
         SECURE_CROSS_ORIGIN_OPENER_POLICY="same-origin",
         X_FRAME_OPTIONS="DENY",
+        # The test runner swaps every mailer for locmem, which the deploy check
+        # (mail.E001) rejects, so restore the production SMTP mailer here.
+        MAILERS={"default": {"BACKEND": "django.core.mail.backends.smtp.EmailBackend"}},
     ):
         issues = checks.run_checks(include_deployment_checks=True)
         warnings_or_higher = [msg for msg in issues if msg.level >= checks.WARNING]

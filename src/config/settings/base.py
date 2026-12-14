@@ -195,6 +195,14 @@ STORAGES: dict[str, dict[str, str]] = {
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Django 6.1 replaced EMAIL_BACKEND & co. with MAILERS and drops the implicit default
+# mailer in Django 2028. This keeps the previous behaviour (SMTP on localhost) explicit.
+MAILERS: dict[str, dict[str, Any]] = {
+    "default": {
+        "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+    },
+}
+
 CSP_REPORT_URI = os.environ.get("CSP_REPORT_URI", "/csp-report/")
 CSP_REPORT_ONLY = env_bool("CSP_REPORT_ONLY", default=False)
 

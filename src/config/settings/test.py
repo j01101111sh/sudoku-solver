@@ -100,6 +100,11 @@ STORAGES = {
     },
 }
 
+# Tests never run collectstatic, so STATIC_ROOT doesn't exist and WhiteNoise warns
+# "No directory at: .../staticfiles/" every time the test client builds the middleware.
+# Autorefresh looks files up per request instead of scanning STATIC_ROOT at startup.
+WHITENOISE_AUTOREFRESH = True
+
 TASKS = {
     "default": {
         "BACKEND": "django.tasks.backends.immediate.ImmediateBackend",
