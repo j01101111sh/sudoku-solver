@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Configured Django 6.1's `MAILERS` setting explicitly (SMTP, same as before) and enabled `WHITENOISE_AUTOREFRESH` in test settings, removing the 94 warnings printed by every pytest run.
 - The Python test suite now runs in parallel across all CPU cores via `pytest-xdist` (`-n auto` in the pytest `addopts`); pass `-n 0` to run serially.
 - Upgraded the runtime from Python 3.14 to Python 3.15 across `pyproject.toml` (`requires-python`, Ruff `target-version`, ty), CI, the Docker base images (`python:3.15-slim`), tests, and documentation. Supersedes Dependabot PR #56.
 
