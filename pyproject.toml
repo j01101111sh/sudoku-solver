@@ -9,7 +9,7 @@ description = "Classic and Killer Sudoku solver engine and Django 6.0 web platfo
 requires-python = ">=3.15,<3.16"
 dependencies = [
     "django>=6.1.4,<6.2",
-    "dj-database-url>=2.3",
+    "dj-database-url>=3.2.0",
     "django-rq>=4.2.0",
     "django-tasks-rq>=0.12.0",
     "gunicorn>=23.0",
